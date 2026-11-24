@@ -175,7 +175,7 @@ public class WebServer implements AutoCloseable {
             List<String> types = new ArrayList<>();
             for (JsonNode t : b.path("fileTypes")) types.add(t.asText());
             var res = groups.create(b.path("name").asText(null), b.path("query").asText(""), types, size(b.path("minSize")), size(b.path("maxSize")),
-                    results(b.path("results")));
+                    results(b.path("results")), b.path("renameFile").asBoolean(false));
             Map<String, Object> out = new java.util.LinkedHashMap<>(groups.detail(res.group().id));
             out.put("skipped", res.skipped());
             json(x, 201, out);

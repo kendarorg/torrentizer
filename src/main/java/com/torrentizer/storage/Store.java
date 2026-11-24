@@ -138,6 +138,7 @@ public final class Store {
                     f.path("fileTypes").forEach(n -> types.add(n.asText()));
                     Group g = new Group(rs.getString(1), rs.getString(2), rs.getString(3), types, size(f.path("minSize")), size(f.path("maxSize")),
                             GroupState.valueOf(rs.getString(5)), rs.getInt(6) != 0, rs.getLong(7));
+                    g.renameFile = f.path("renameFile").asBoolean(false);
                     groups.put(g.id, g);
                 }
             } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
@@ -270,6 +271,7 @@ public final class Store {
         n.set("fileTypes", JSON.valueToTree(g.fileTypes));
         if (g.minSize != null) n.set("minSize", JSON.valueToTree(g.minSize));
         if (g.maxSize != null) n.set("maxSize", JSON.valueToTree(g.maxSize));
+        n.put("renameFile", g.renameFile);
         return n.toString();
     }
 

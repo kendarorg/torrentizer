@@ -53,6 +53,7 @@
         <span class="spacer"></span>
         <span class="muted">{{ selected.length }} selected</span>
         <input type="text" v-model="groupName" placeholder="Group name (optional)" class="groupname">
+        <label class="inline" title="When the download completes, rename its file to the group name (illegal characters are removed; the extension is kept)"><input type="checkbox" v-model="renameFile"> rename file</label>
         <button class="primary" :disabled="!selected.length || creating" @click="createGroup">Create group from selection</button>
       </div>
       <div class="scroll">

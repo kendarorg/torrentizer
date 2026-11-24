@@ -14,6 +14,8 @@ public final class Group {
     public final long createdAt;
     public volatile GroupState state;
     public volatile boolean deleteData;
+    /** Rename the finished download's file to the group name when it completes. */
+    public volatile boolean renameFile;
     /** Guarded by the GroupManager lock. */
     public final Map<String, Candidate> candidates = new LinkedHashMap<>();
 

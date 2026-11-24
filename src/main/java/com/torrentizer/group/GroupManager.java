@@ -190,6 +190,7 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
                 if (g.state != GroupState.ACTIVE) return;
                 Candidate won = g.candidates.get(hash);
                 if (won != null) store.saveFinished(g.id, hash, won.name, won.sizeBytes, dir.toString(), now);
+                if (g.renameFile) renameFinished(g, hash, dir, now);
                 for (Candidate c : g.candidates.values()) {
                     if (c.hash.equals(hash)) retire(g, c, CandidateState.DOWNLOADED, "download complete and verified: " + dir, now);
                     else if (c.state.live()) retire(g, c, CandidateState.DROPPED, "another download completed", now);
@@ -210,6 +211,16 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
                 checkExhausted(g, now);
             }
             events.accept("group", summary(g));
+        }
+    }
+
+    /** Renames the completed file to the group name; a failure is noted in the group's history and leaves the file as it is. */
+    private void renameFinished(Group g, String hash, java.nio.file.Path dir, long now) {
+        try {
+            java.nio.file.Path to = DownloadRename.apply(dir, g.name);
+            store.logChange(g.id, hash, null, "renamed", to.getFileName().toString(), now);
+        } catch (java.io.IOException | RuntimeException e) {
+            store.logChange(g.id, hash, null, "rename failed", e.getMessage(), now);
         }
     }
 
@@ -308,11 +319,17 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
     // ---- lifecycle
 
     public Created create(String name, String query, List<String> fileTypes, SearchService.Size min, SearchService.Size max, List<SearchResult> results) {
+        return create(name, query, fileTypes, min, max, results, false);
+    }
+
+    public Created create(String name, String query, List<String> fileTypes, SearchService.Size min, SearchService.Size max, List<SearchResult> results,
+                          boolean renameFile) {
         long now = clock.getAsLong();
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String q = query == null ? "" : query.trim();
         String n = name == null || name.isBlank() ? (q.isEmpty() ? "Group " + id : q) : name.trim();
         Group g = new Group(id, n, q, fileTypes, min, max, GroupState.ACTIVE, false, now);
+        g.renameFile = renameFile;
         List<String> skipped = new ArrayList<>();
         synchronized (lock) {
             addTo(g, results, now, skipped);

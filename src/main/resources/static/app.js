@@ -21,7 +21,7 @@ createApp({
       results: [], indexers: [], warnings: [], total: 0,
       reloading: false, reloadMsg: null,
       filtered: { quoted: 0, fileType: 0, size: 0 },
-      selected: [], groupName: '', creating: false,
+      selected: [], groupName: '', renameFile: true, creating: false,
       downloads: [], cancellingDl: null, dlDeleteData: false,
       finished: [],
       groups: [], openGroup: null, cancelling: null, deleteData: false, live: false,
@@ -233,6 +233,7 @@ createApp({
           name: this.groupName.trim() || null, query: this.query.trim(), fileTypes: this.selectedTypes,
           minSize: this.size(this.minValue, this.minUnit), maxSize: this.size(this.maxValue, this.maxUnit),
           results: this.results.filter(r => sel.has(r.infoHash)),
+          renameFile: this.renameFile,
         });
         this.warnings = g.skipped && g.skipped.length ? [g.skipped.length + ' hash(es) skipped (already watched or invalid).'] : [];
         this.selected = []; this.groupName = '';
