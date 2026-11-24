@@ -1,0 +1,32 @@
+# Maven build output
+target/
+
+# Runtime data (SQLite database, DHT state) and downloaded content
+data/
+downloads/
+
+# Jackett: local portable instance and the config dir mounted by docker-compose
+.localJackett/
+jackett-config/
+
+# Secrets and local environment (.env.example stays tracked)
+.env
+.env.*
+!.env.example
+
+# IDE (IntelliJ)
+.idea/
+*.iml
+
+# Logs
+*.log
+
+# Java compiled classes and archives
+*.class
+*.jar
+*.war
+
+# OS files
+Thumbs.db
+desktop.ini
+.DS_Store

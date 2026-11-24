@@ -1,0 +1,252 @@
+package com.torrentizer.web;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.torrentizer.group.GroupManager;
+import com.torrentizer.model.SearchResult;
+import com.torrentizer.search.FileTypes;
+import com.torrentizer.search.IndexerStats;
+import com.torrentizer.search.SearchService;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+
+/** REST API plus static files (classpath /static), no authentication. */
+public class WebServer implements AutoCloseable {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper LENIENT = new ObjectMapper().configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private final HttpServer server;
+    private final SearchService search;
+    private final IndexerStats stats;
+    private final GroupManager groups;
+    private final EventBus events;
+
+    public WebServer(int port, SearchService search, IndexerStats stats, GroupManager groups, EventBus events) throws IOException {
+        this.search = search;
+        this.stats = stats;
+        this.groups = groups;
+        this.events = events;
+        server = HttpServer.create(new InetSocketAddress(port), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.createContext("/", this::handle);
+    }
+
+    public WebServer start() {
+        server.start();
+        return this;
+    }
+
+    public int port() {
+        return server.getAddress().getPort();
+    }
+
+    @Override
+    public void close() {
+        server.stop(0);
+    }
+
+    private void handle(HttpExchange x) throws IOException {
+        try {
+            String path = x.getRequestURI().getPath();
+            String method = x.getRequestMethod();
+            if (path.startsWith("/api/")) {
+                api(x, method, path);
+            } else if (method.equals("GET") || method.equals("HEAD")) {
+                staticFile(x, path);
+            } else {
+                json(x, 405, Map.of("error", "method not allowed"));
+            }
+        } catch (java.util.NoSuchElementException e) {
+            json(x, 404, Map.of("error", e.getMessage() == null ? "not found" : e.getMessage()));
+        } catch (IllegalStateException e) {
+            json(x, 409, Map.of("error", e.getMessage() == null ? "conflict" : e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            json(x, 400, Map.of("error", e.getMessage() == null ? "bad request" : e.getMessage()));
+        } catch (Exception e) {
+            json(x, 500, Map.of("error", String.valueOf(e)));
+        } finally {
+            x.close();
+        }
+    }
+
+    private void api(HttpExchange x, String method, String path) throws Exception {
+        if (path.startsWith("/api/downloads/")) { downloadsApi(x, method, path); return; }
+        if (path.equals("/api/groups") || path.startsWith("/api/groups/")) { groupsApi(x, method, path); return; }
+        switch (path) {
+            case "/api/health" -> json(x, 200, Map.of("status", "ok"));
+            case "/api/filetypes" -> json(x, 200, FileTypes.ALL.stream()
+                    .map(g -> Map.of("id", g.id(), "label", g.label(), "extensions", g.extensions())).toList());
+            case "/api/indexers" -> json(x, 200, stats.rows());
+            case "/api/search" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                JsonNode b = body(x);
+                List<String> types = new ArrayList<>();
+                for (JsonNode t : b.path("fileTypes")) types.add(t.asText());
+                json(x, 200, search.search(new SearchService.Request(b.path("query").asText(""), types,
+                        size(b.path("minSize")), size(b.path("maxSize")))));
+            }
+            case "/api/downloads" -> json(x, 200, groups.downloadViews());
+            case "/api/trackers" -> json(x, 200, groups.trackers());
+            case "/api/trackers/enable" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                groups.enableTracker(body(x).path("url").asText(""));
+                json(x, 200, groups.trackers());
+            }
+            case "/api/shutdown" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                json(x, 200, Map.of("status", "shutting down"));
+                Thread t = new Thread(() -> {
+                    try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+                    System.exit(0);
+                }, "shutdown");
+                t.start();
+            }
+            case "/api/connections" -> json(x, 200, groups.connections());
+            case "/api/settings" -> {
+                if (method.equals("POST") || method.equals("PUT")) {
+                    JsonNode b = body(x);
+                    Map<String, String> changes = new java.util.LinkedHashMap<>();
+                    b.fields().forEachRemaining(e -> changes.put(e.getKey(), e.getValue().asText()));
+                    if (changes.isEmpty()) throw new IllegalArgumentException("no settings given");
+                    json(x, 200, groups.updateSettings(changes));
+                } else json(x, 200, groups.settingsMap());
+            }
+            case "/api/events" -> sse(x);
+            default -> json(x, 404, Map.of("error", "not found"));
+        }
+    }
+
+    private static JsonNode body(HttpExchange x) throws IOException {
+        JsonNode b;
+        try (InputStream in = x.getRequestBody()) { b = JSON.readTree(in.readAllBytes()); }
+        if (b == null || !b.isObject()) throw new IllegalArgumentException("JSON body required");
+        return b;
+    }
+
+    private static List<SearchResult> results(JsonNode n) throws IOException {
+        List<SearchResult> out = new ArrayList<>();
+        for (JsonNode r : n) {
+            String name = r.path("name").asText("");
+            out.add(new SearchResult(name, r.path("infoHash").asText(null), r.path("magnet").asText(null), r.path("torrentUrl").asText(null),
+                    r.path("seeders").asInt(-1), r.path("leechers").asInt(-1), r.path("sizeBytes").asLong(0), r.path("source").asText(""), -1,
+                    r.path("kind").asText("unknown"), null, LENIENT.convertValue(r.path("trackers"), new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {}),
+                    r.path("category").asText(null)));
+        }
+        return out;
+    }
+
+    /** POST /api/downloads/{hash}/cancel with {"deleteData": bool}: stops the download, drops its candidate and starts the next best. */
+    private void downloadsApi(HttpExchange x, String method, String path) throws Exception {
+        String[] p = path.substring("/api/downloads/".length()).split("/");
+        if (p.length == 2 && p[1].equals("cancel") && method.equals("POST")) {
+            groups.cancelDownload(p[0], body(x).path("deleteData").asBoolean(false));
+            json(x, 200, groups.downloadViews());
+        } else json(x, 404, Map.of("error", "not found"));
+    }
+
+    /** /api/groups, /api/groups/{id}, .../cancel, .../candidates, .../candidates/{hash}/drop|promote */
+    private void groupsApi(HttpExchange x, String method, String path) throws Exception {
+        String[] p = path.substring("/api/groups".length()).split("/");
+        // p[0] is "" ; p[1]=id, p[2]=cancel|candidates, p[3]=hash, p[4]=action
+        if (p.length <= 1) {
+            if (method.equals("GET")) { json(x, 200, groups.list()); return; }
+            if (!method.equals("POST")) { json(x, 405, Map.of("error", "method not allowed")); return; }
+            JsonNode b = body(x);
+            List<String> types = new ArrayList<>();
+            for (JsonNode t : b.path("fileTypes")) types.add(t.asText());
+            var res = groups.create(b.path("name").asText(null), b.path("query").asText(""), types, size(b.path("minSize")), size(b.path("maxSize")),
+                    results(b.path("results")));
+            Map<String, Object> out = new java.util.LinkedHashMap<>(groups.detail(res.group().id));
+            out.put("skipped", res.skipped());
+            json(x, 201, out);
+            return;
+        }
+        String id = p[1];
+        if (p.length == 2) {
+            if (!method.equals("GET")) { json(x, 405, Map.of("error", "method not allowed")); return; }
+            json(x, 200, groups.detail(id));
+        } else if (p.length == 3 && p[2].equals("cancel") && method.equals("POST")) {
+            JsonNode b = body(x);
+            groups.cancel(id, b.path("deleteData").asBoolean(false));
+            json(x, 200, groups.detail(id));
+        } else if (p.length == 3 && p[2].equals("candidates") && method.equals("POST")) {
+            var res = groups.addCandidates(id, results(body(x).path("results")));
+            Map<String, Object> out = new java.util.LinkedHashMap<>(groups.detail(id));
+            out.put("skipped", res.skipped());
+            json(x, 200, out);
+        } else if (p.length == 5 && p[2].equals("candidates") && method.equals("POST") && p[4].equals("drop")) {
+            groups.drop(id, p[3]);
+            json(x, 200, groups.detail(id));
+        } else if (p.length == 5 && p[2].equals("candidates") && method.equals("POST") && p[4].equals("promote")) {
+            groups.promote(id, p[3]);
+            json(x, 200, groups.detail(id));
+        } else json(x, 404, Map.of("error", "not found"));
+    }
+
+    /** Server-sent events: every bus event as "event: type / data: json", with a comment heartbeat every 15 s. */
+    private void sse(HttpExchange x) throws IOException {
+        x.getResponseHeaders().set("Content-Type", "text/event-stream");
+        x.getResponseHeaders().set("Cache-Control", "no-cache");
+        x.sendResponseHeaders(200, 0);
+        var out = x.getResponseBody();
+        try (var sub = events.subscribe()) {
+            out.write(": connected\n\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            while (true) {
+                EventBus.Event e = sub.queue.poll(15, java.util.concurrent.TimeUnit.SECONDS);
+                String msg = e == null ? ": ping\n\n" : "event: " + e.type() + "\ndata: " + JSON.writeValueAsString(e.data()) + "\n\n";
+                out.write(msg.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } catch (IOException ignored) { /* client went away */ }
+    }
+
+    static SearchService.Size size(JsonNode n) {
+        if (n == null || n.isNull() || n.isMissingNode() || !n.hasNonNull("value") || n.get("value").asText().isBlank()) return null;
+        double v = n.get("value").asDouble(Double.NaN);
+        if (Double.isNaN(v) || v < 0) throw new IllegalArgumentException("invalid size value");
+        String unit = n.path("unit").asText("MB").toUpperCase();
+        if (!unit.equals("MB") && !unit.equals("GB")) throw new IllegalArgumentException("size unit must be MB or GB");
+        return new SearchService.Size(v, unit);
+    }
+
+    private void staticFile(HttpExchange x, String path) throws IOException {
+        if (path.equals("/")) path = "/index.html";
+        if (path.contains("..") || path.contains("\\")) { json(x, 400, Map.of("error", "bad path")); return; }
+        try (InputStream in = WebServer.class.getResourceAsStream("/static" + path)) {
+            if (in == null) { json(x, 404, Map.of("error", "not found")); return; }
+            byte[] data = in.readAllBytes();
+            x.getResponseHeaders().set("Content-Type", contentType(path));
+            boolean head = x.getRequestMethod().equals("HEAD");
+            x.sendResponseHeaders(200, head ? -1 : data.length);
+            if (!head) x.getResponseBody().write(data);
+        }
+    }
+
+    static String contentType(String p) {
+        if (p.endsWith(".html")) return "text/html; charset=utf-8";
+        if (p.endsWith(".js")) return "text/javascript; charset=utf-8";
+        if (p.endsWith(".css")) return "text/css; charset=utf-8";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".png")) return "image/png";
+        return "application/octet-stream";
+    }
+
+    private void json(HttpExchange x, int status, Object body) throws IOException {
+        byte[] data = JSON.writeValueAsString(body).getBytes(StandardCharsets.UTF_8);
+        x.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        x.sendResponseHeaders(status, data.length);
+        x.getResponseBody().write(data);
+    }
+}

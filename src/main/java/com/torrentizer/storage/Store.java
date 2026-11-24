@@ -1,0 +1,253 @@
+package com.torrentizer.storage;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.torrentizer.group.*;
+import com.torrentizer.poll.TrackerHealth;
+import com.torrentizer.search.IndexerStats;
+import com.torrentizer.search.SearchService;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+
+/** What survives a restart: groups, candidates and their state changes, tracker health, indexer stats and settings. */
+public final class Store {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final Db db;
+
+    public Store(Db db) {
+        this.db = db;
+    }
+
+    public Db db() { return db; }
+
+    // ---- groups and candidates
+
+    public CompletableFuture<Void> insertGroup(Group g) {
+        String filters = filtersJson(g);
+        List<Candidate> cs;
+        synchronized (g) { cs = new ArrayList<>(g.candidates.values()); }
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO content_groups(id,name,query,filters,state,delete_data,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)")) {
+                ps.setString(1, g.id); ps.setString(2, g.name); ps.setString(3, g.query); ps.setString(4, filters);
+                ps.setString(5, g.state.name()); ps.setInt(6, g.deleteData ? 1 : 0); ps.setLong(7, g.createdAt); ps.setLong(8, g.createdAt);
+                ps.executeUpdate();
+            }
+            for (Candidate cand : cs) upsertCandidate(c, g.id, cand);
+        });
+    }
+
+    public CompletableFuture<Void> setGroupState(String id, GroupState state, boolean deleteData, long now) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("UPDATE content_groups SET state=?, delete_data=?, updated_at=? WHERE id=?")) {
+                ps.setString(1, state.name()); ps.setInt(2, deleteData ? 1 : 0); ps.setLong(3, now); ps.setString(4, id);
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    public CompletableFuture<Void> saveCandidate(String groupId, Candidate cand) {
+        return db.write(c -> upsertCandidate(c, groupId, cand));
+    }
+
+    private static void upsertCandidate(Connection c, String groupId, Candidate k) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT OR REPLACE INTO candidates(group_id,hash,name,magnet,source,size_bytes,trackers,state,"
+                + "promoted,added_at,expires_at,last_peer_at,seeders,leechers,reject_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            ps.setString(1, groupId); ps.setString(2, k.hash); ps.setString(3, k.name); ps.setString(4, k.magnet); ps.setString(5, k.source);
+            ps.setLong(6, k.sizeBytes); ps.setString(7, toJson(k.trackers)); ps.setString(8, (k.state == CandidateState.READY ? CandidateState.ALIVE : k.state).name());
+            // READY is not persisted: it is re-proven after a restart
+            ps.setInt(9, k.promoted ? 1 : 0);
+            ps.setLong(10, k.addedAt); ps.setLong(11, k.expiresAt); ps.setLong(12, k.watch.lastPeerAt()); ps.setInt(13, k.seeders); ps.setInt(14, k.leechers); ps.setString(15, k.rejectReason);
+            ps.executeUpdate();
+        }
+    }
+
+    public CompletableFuture<Void> logChange(String groupId, String hash, String from, String to, String note, long at) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO state_changes(group_id,hash,at,from_state,to_state,note) VALUES(?,?,?,?,?,?)")) {
+                ps.setString(1, groupId); ps.setString(2, hash); ps.setLong(3, at); ps.setString(4, from); ps.setString(5, to); ps.setString(6, note);
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    /** Most recent state changes of a group, newest first. */
+    public List<Map<String, Object>> changes(String groupId, int limit) {
+        return db.read(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT hash,at,from_state,to_state,note FROM state_changes WHERE group_id=? ORDER BY id DESC LIMIT ?")) {
+                ps.setString(1, groupId); ps.setInt(2, limit);
+                List<Map<String, Object>> out = new ArrayList<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("hash", rs.getString(1)); m.put("at", rs.getLong(2)); m.put("from", rs.getString(3));
+                        m.put("to", rs.getString(4)); m.put("note", rs.getString(5));
+                        out.add(m);
+                    }
+                }
+                return out;
+            }
+        });
+    }
+
+    /** All groups with their candidates, oldest group first. */
+    public List<Group> loadGroups() {
+        return db.read(c -> {
+            Map<String, Group> groups = new LinkedHashMap<>();
+            try (var st = c.createStatement(); ResultSet rs = st.executeQuery(
+                    "SELECT id,name,query,filters,state,delete_data,created_at FROM content_groups ORDER BY created_at, id")) {
+                while (rs.next()) {
+                    JsonNode f = JSON.readTree(rs.getString(4));
+                    List<String> types = new ArrayList<>();
+                    f.path("fileTypes").forEach(n -> types.add(n.asText()));
+                    Group g = new Group(rs.getString(1), rs.getString(2), rs.getString(3), types, size(f.path("minSize")), size(f.path("maxSize")),
+                            GroupState.valueOf(rs.getString(5)), rs.getInt(6) != 0, rs.getLong(7));
+                    groups.put(g.id, g);
+                }
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                throw new SQLException(e);
+            }
+            try (var st = c.createStatement(); ResultSet rs = st.executeQuery(
+                    "SELECT group_id,hash,name,magnet,source,size_bytes,trackers,state,promoted,added_at,expires_at,last_peer_at,seeders,leechers,reject_reason "
+                            + "FROM candidates ORDER BY added_at, hash")) {
+                while (rs.next()) {
+                    Group g = groups.get(rs.getString(1));
+                    if (g == null) continue;
+                    List<String> trackers = new ArrayList<>();
+                    try { JSON.readTree(rs.getString(7)).forEach(n -> trackers.add(n.asText())); } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {}
+                    g.candidates.put(rs.getString(2), new Candidate(rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6),
+                            trackers, CandidateState.valueOf(rs.getString(8)), rs.getInt(9) != 0, rs.getLong(10), rs.getLong(11), rs.getLong(12),
+                            rs.getInt(13), rs.getInt(14), rs.getString(15)));
+                }
+            }
+            return new ArrayList<>(groups.values());
+        });
+    }
+
+    // ---- tracker health
+
+    public CompletableFuture<Void> saveTrackerHealth(String url, TrackerHealth.Snapshot s) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("INSERT OR REPLACE INTO tracker_health(url,state,failures,next_attempt_at,last_ok_at,last_error) VALUES(?,?,?,?,?,?)")) {
+                ps.setString(1, url); ps.setString(2, s.state().name()); ps.setInt(3, s.failures()); ps.setLong(4, s.nextAttemptAt());
+                ps.setLong(5, s.lastOkAt()); ps.setString(6, s.lastError());
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    public Map<String, TrackerHealth.Snapshot> loadTrackerHealth() {
+        return db.read(c -> {
+            Map<String, TrackerHealth.Snapshot> out = new HashMap<>();
+            try (var st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT url,state,failures,next_attempt_at,last_ok_at,last_error FROM tracker_health")) {
+                while (rs.next()) out.put(rs.getString(1), new TrackerHealth.Snapshot(TrackerHealth.State.valueOf(rs.getString(2)), rs.getInt(3),
+                        rs.getLong(4), rs.getLong(5), rs.getString(6)));
+            }
+            return out;
+        });
+    }
+
+    // ---- indexer stats
+
+    public CompletableFuture<Void> saveIndexer(IndexerStats.Row r) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("INSERT OR REPLACE INTO indexer_stats(name,requests,failures,total_ms,last_error) VALUES(?,?,?,?,?)")) {
+                ps.setString(1, r.name()); ps.setLong(2, r.requests()); ps.setLong(3, r.failures()); ps.setLong(4, r.avgMs() * r.requests()); ps.setString(5, r.lastError());
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    public List<IndexerStats.Row> loadIndexers() {
+        return db.read(c -> {
+            List<IndexerStats.Row> out = new ArrayList<>();
+            try (var st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT name,requests,failures,total_ms,last_error FROM indexer_stats")) {
+                while (rs.next()) {
+                    long req = rs.getLong(2);
+                    out.add(new IndexerStats.Row(rs.getString(1), req, rs.getLong(3), req == 0 ? 0 : rs.getLong(4) / req, rs.getString(5)));
+                }
+            }
+            return out;
+        });
+    }
+
+    // ---- settings
+
+    public Map<String, String> loadSettings() {
+        return db.read(c -> {
+            Map<String, String> out = new LinkedHashMap<>();
+            try (var st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT key,value FROM settings")) {
+                while (rs.next()) out.put(rs.getString(1), rs.getString(2));
+            }
+            return out;
+        });
+    }
+
+    public CompletableFuture<Void> saveSettings(Map<String, String> m) {
+        Map<String, String> copy = new LinkedHashMap<>(m);
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)")) {
+                for (var e : copy.entrySet()) {
+                    ps.setString(1, e.getKey()); ps.setString(2, e.getValue());
+                    ps.executeUpdate();
+                }
+            }
+        });
+    }
+
+    // ---- download progress
+
+    /** Saves the bitfield (wire order) of verified pieces of a download. */
+    public CompletableFuture<Void> saveProgress(String hash, byte[] verifiedBits, long now) {
+        byte[] copy = verifiedBits.clone();
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("INSERT OR REPLACE INTO download_progress(hash,verified,updated_at) VALUES(?,?,?)")) {
+                ps.setString(1, hash); ps.setBytes(2, copy); ps.setLong(3, now);
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    /** The saved verified-pieces bitfield, or null. */
+    public byte[] loadProgress(String hash) {
+        return db.read(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT verified FROM download_progress WHERE hash=?")) {
+                ps.setString(1, hash);
+                try (ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getBytes(1) : null; }
+            }
+        });
+    }
+
+    public CompletableFuture<Void> deleteProgress(String hash) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM download_progress WHERE hash=?")) {
+                ps.setString(1, hash);
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    // ---- helpers
+
+    private static String filtersJson(Group g) {
+        ObjectNode n = JSON.createObjectNode();
+        n.set("fileTypes", JSON.valueToTree(g.fileTypes));
+        if (g.minSize != null) n.set("minSize", JSON.valueToTree(g.minSize));
+        if (g.maxSize != null) n.set("maxSize", JSON.valueToTree(g.maxSize));
+        return n.toString();
+    }
+
+    private static SearchService.Size size(JsonNode n) {
+        return n.isObject() ? new SearchService.Size(n.path("value").asDouble(), n.path("unit").asText("MB")) : null;
+    }
+
+    private static String toJson(Object o) {
+        try { return JSON.writeValueAsString(o); } catch (com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalStateException(e); }
+    }
+}
