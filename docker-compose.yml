@@ -7,9 +7,8 @@ services:
       - PGID=1000
       - TZ=Etc/UTC
     volumes:
-      - ./jackett-config:/config
-    ports:
-      - "9117:9117"
+      - ${JACKETT_CONFIG_HOST_DIR:-./jackett-config}:/config
+    # No published ports: Jackett is reached only by torrentizer over the compose network (http://jackett:9117).
     restart: unless-stopped
 
   torrentizer:
@@ -17,12 +16,13 @@ services:
     depends_on:
       - jackett
     ports:
-      - "8080:8080"
+      - "${TORRENTIZER_HOST_PORT:-8080}:8080"
     volumes:
-      - ./data:/data
-      - ./downloads:/downloads
+      # Host paths are configurable via .env (defaults shown in the ${VAR:-default} form).
+      - ${DATA_HOST_DIR:-./data}:/data
+      - ${DOWNLOAD_HOST_DIR:-./downloads}:/downloads
       # Jackett's config folder: the API key is read from it, so JACKETT_API_KEY below is optional.
-      - ./jackett-config:/jackett-config:ro
+      - ${JACKETT_CONFIG_HOST_DIR:-./jackett-config}:/jackett-config:ro
     environment:
       # Dedicated Jackett instance (service above). Without JACKETT_URL/key/config dir the app would run its own portable Jackett.
       JACKETT_URL: http://jackett:9117
