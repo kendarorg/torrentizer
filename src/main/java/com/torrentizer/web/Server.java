@@ -42,8 +42,8 @@ public final class Server {
                     if (k != null) return Optional.of(new JackettManager.Info(cfg.jackettUrl(), k));
                     try { Thread.sleep(1000); } catch (InterruptedException e) { return Optional.<JackettManager.Info>empty(); }
                 }
-                System.err.println("No Jackett API key found in " + cfg.jackettConfigDir());
-                return Optional.<JackettManager.Info>empty();
+                System.err.println("No Jackett API key found in " + cfg.jackettConfigDir() + "; using default key " + JackettManager.DEFAULT_API_KEY);
+                return Optional.of(new JackettManager.Info(cfg.jackettUrl(), JackettManager.DEFAULT_API_KEY));
             }));
         }
         SearchService service = new SearchService(Engines.builtin((n, d) -> cfg.engineUrls().getOrDefault(n, d), n -> !cfg.disabledEngines().contains(n)), jackett, stats);
@@ -51,7 +51,9 @@ public final class Server {
         GroupManager groups = new GroupManager(store, events::publish, cfg.settingDefaults(), null, new MlDhtClient(cfg.dataDir().resolve("dht")), System::currentTimeMillis, new Random(), true);
         groups.load();
         groups.startSweeper();
-        WebServer web = new WebServer(cfg.port(), service, stats, groups, events).start();
+        WebServer web = new WebServer(cfg.port(), service, stats, groups, events);
+        web.setJackett(jackett);
+        web.start();
         JackettManager jm = embedded;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> { if (jm != null) jm.stop(); web.close(); groups.close(); db.close(); }));
         System.err.println("Listening on port " + web.port() + " (Jackett: " + cfg.jackettUrl() + ")");

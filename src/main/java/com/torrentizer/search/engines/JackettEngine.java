@@ -95,6 +95,16 @@ public class JackettEngine extends BaseEngine {
         return new Outcome(new ArrayList<>(out), sorted, warnings);
     }
 
+    /** Adds the public indexers Jackett knows but has not configured yet. Returns a message for the UI. */
+    public String reloadIndexers() throws Exception {
+        Optional<JackettManager.Info> i;
+        try { i = info.get(25, TimeUnit.SECONDS); }
+        catch (java.util.concurrent.TimeoutException e) { throw new IllegalStateException("Jackett is still starting; try again shortly"); }
+        if (i.isEmpty()) throw new IllegalStateException("Jackett is not available");
+        int[] r = JackettManager.addPublicIndexers(i.get().baseUrl(), i.get().apiKey());
+        return r[1] == 0 ? "No new public indexers to add" : "Added " + r[0] + " of " + r[1] + " new public indexer(s)";
+    }
+
     /** Indexers known to report invented seeder counts (lowercase names). */
     static final java.util.Set<String> SPAM_INDEXERS = java.util.Set.of("filemood");
 

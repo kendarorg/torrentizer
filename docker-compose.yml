@@ -1,7 +1,30 @@
 services:
+  # One-shot: writes the API key into Jackett's config before Jackett starts, so torrentizer and Jackett agree on it.
+  jackett-init:
+    image: alpine
+    environment:
+      JACKETT_API_KEY: ${JACKETT_API_KEY:-1234567890A}
+    volumes:
+      - ${JACKETT_CONFIG_HOST_DIR:-./jackett-config}:/config
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /config/Jackett
+        f=/config/Jackett/ServerConfig.json
+        if [ -f "$$f" ]; then
+          sed -i "s/\"APIKey\": *\"[^\"]*\"/\"APIKey\": \"$$JACKETT_API_KEY\"/" "$$f"
+        else
+          printf '{"APIKey": "%s"}\n' "$$JACKETT_API_KEY" > "$$f"
+        fi
+    restart: "no"
+
   jackett:
     image: lscr.io/linuxserver/jackett:latest
     container_name: jackett
+    depends_on:
+      jackett-init:
+        condition: service_completed_successfully
     environment:
       - PUID=1000
       - PGID=1000
@@ -9,7 +32,7 @@ services:
     volumes:
       - ${JACKETT_CONFIG_HOST_DIR:-./jackett-config}:/config
     # No published ports: Jackett is reached only by torrentizer over the compose network (http://jackett:9117).
-    restart: unless-stopped
+    restart: always
 
   torrentizer:
     build: .
@@ -26,7 +49,7 @@ services:
     environment:
       # Dedicated Jackett instance (service above). Without JACKETT_URL/key/config dir the app would run its own portable Jackett.
       JACKETT_URL: http://jackett:9117
-      JACKETT_API_KEY: ${JACKETT_API_KEY:-}
+      JACKETT_API_KEY: ${JACKETT_API_KEY:-1234567890A}
       JACKETT_CONFIG_DIR: /jackett-config
       DATA_DIR: /data
       DOWNLOAD_DIR: /downloads
@@ -43,4 +66,4 @@ services:
     # With network_mode, remove "ports" above and publish 8080 on the vpn service instead.
     # Jackett must then be reachable from the vpn network (e.g. JACKETT_URL=http://host.docker.internal:9117).
     # network_mode: "service:vpn"
-    restart: unless-stopped
+    restart: always

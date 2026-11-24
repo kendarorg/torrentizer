@@ -80,7 +80,10 @@
 
     <div class="panels" v-if="searched">
       <section class="card">
-        <h2>Indexers</h2>
+        <h2>Indexers
+          <button :disabled="reloading" @click="reloadIndexers">{{ reloading ? 'Reloading…' : 'Reload Jackett indexers' }}</button>
+        </h2>
+        <p v-if="reloadMsg" class="muted">{{ reloadMsg }}</p>
         <table>
           <thead><tr><th>Name</th><th>Status</th><th class="num">ms</th><th class="num">Results</th><th>Error</th></tr></thead>
           <tbody>

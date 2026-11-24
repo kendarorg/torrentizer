@@ -8,6 +8,7 @@ import com.torrentizer.group.GroupManager;
 import com.torrentizer.model.SearchResult;
 import com.torrentizer.search.FileTypes;
 import com.torrentizer.search.IndexerStats;
+import com.torrentizer.search.engines.JackettEngine;
 import com.torrentizer.search.SearchService;
 
 import java.io.IOException;
@@ -28,6 +29,11 @@ public class WebServer implements AutoCloseable {
     private final IndexerStats stats;
     private final GroupManager groups;
     private final EventBus events;
+    private volatile JackettEngine jackett; // set after construction; null if Jackett is not wired
+
+    public void setJackett(JackettEngine jackett) {
+        this.jackett = jackett;
+    }
 
     public WebServer(int port, SearchService search, IndexerStats stats, GroupManager groups, EventBus events) throws IOException {
         this.search = search;
@@ -85,6 +91,11 @@ public class WebServer implements AutoCloseable {
             case "/api/filetypes" -> json(x, 200, FileTypes.ALL.stream()
                     .map(g -> Map.of("id", g.id(), "label", g.label(), "extensions", g.extensions())).toList());
             case "/api/indexers" -> json(x, 200, stats.rows());
+            case "/api/indexers/reload" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                if (jackett == null) throw new IllegalStateException("Jackett is not configured");
+                json(x, 200, Map.of("message", jackett.reloadIndexers()));
+            }
             case "/api/search" -> {
                 if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
                 JsonNode b = body(x);

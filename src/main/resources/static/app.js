@@ -18,6 +18,7 @@ createApp({
       sortKey: 'seeders', sortDir: 'desc',
       loading: false, searched: false, error: null, searchError: null,
       results: [], indexers: [], warnings: [], total: 0,
+      reloading: false, reloadMsg: null,
       filtered: { quoted: 0, fileType: 0, size: 0 },
       selected: [], groupName: '', creating: false,
       downloads: [], cancellingDl: null, dlDeleteData: false,
@@ -147,6 +148,12 @@ createApp({
     },
     async loadTrackers() {
       try { this.trackers = await this.api('/api/trackers'); } catch (e) { this.error = 'Could not load trackers: ' + e.message; }
+    },
+    async reloadIndexers() {
+      this.reloading = true; this.reloadMsg = null; this.error = null;
+      try { this.reloadMsg = (await this.api('/api/indexers/reload', {})).message; }
+      catch (e) { this.error = 'Reload failed: ' + e.message; }
+      finally { this.reloading = false; }
     },
     async enableTracker(url) {
       try { this.trackers = await this.api('/api/trackers/enable', { url }); } catch (e) { this.error = 'Enable failed: ' + e.message; }

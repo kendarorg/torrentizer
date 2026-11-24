@@ -24,6 +24,9 @@ import java.util.concurrent.CompletableFuture;
 public class JackettManager {
     public record Info(String baseUrl, String apiKey) {}
 
+    /** Used only when Jackett's config folder has no API key. Jackett must be configured with the same key to accept it. */
+    public static final String DEFAULT_API_KEY = "1234567890A";
+
     private static final String ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     private final Path home;
     private final int port;
@@ -169,6 +172,14 @@ public class JackettManager {
 
     /** Adds every public indexer (no login needed) that Jackett knows but has not configured yet. */
     void addPublicIndexers(String key) throws Exception {
+        addPublicIndexers(base, key);
+    }
+
+    /**
+     * Same as above for any Jackett at {@code base} (embedded or external container).
+     * @return {added, found}: how many were added out of how many public indexers were missing
+     */
+    public static int[] addPublicIndexers(String base, String key) throws Exception {
         HttpClient c = session(base);
         ObjectMapper om = new ObjectMapper();
         String api = base + "/api/v2.0/indexers";
@@ -177,7 +188,7 @@ public class JackettManager {
         JsonNode all = om.readTree(get(c, api + "?configured=false&apikey=" + key));
         List<String> ids = new ArrayList<>();
         for (JsonNode n : all) if ("public".equals(n.path("type").asText()) && !have.contains(n.path("id").asText())) ids.add(n.path("id").asText());
-        if (ids.isEmpty()) return;
+        if (ids.isEmpty()) return new int[] {0, 0};
         System.err.println("Jackett: adding " + ids.size() + " new public indexer(s)...");
         java.util.concurrent.atomic.AtomicInteger ok = new java.util.concurrent.atomic.AtomicInteger();
         try (var ex = java.util.concurrent.Executors.newFixedThreadPool(8)) {
@@ -191,6 +202,7 @@ public class JackettManager {
             });
         }
         System.err.println("Added " + ok.get() + "/" + ids.size() + " public indexers to Jackett.");
+        return new int[] {ok.get(), ids.size()};
     }
 
     private static String get(HttpClient c, String url) throws IOException, InterruptedException {
