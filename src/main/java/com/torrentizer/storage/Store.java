@@ -107,6 +107,46 @@ public final class Store {
         });
     }
 
+    /** The finished downloads of one group: hash and path. */
+    public List<Map<String, Object>> finishedOf(String groupId) {
+        return db.read(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT hash,path FROM finished_downloads WHERE group_id=?")) {
+                ps.setString(1, groupId);
+                List<Map<String, Object>> out = new ArrayList<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("hash", rs.getString(1)); m.put("path", rs.getString(2));
+                        out.add(m);
+                    }
+                }
+                return out;
+            }
+        });
+    }
+
+    public CompletableFuture<Void> setFinishedPath(String hash, String path) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("UPDATE finished_downloads SET path=? WHERE hash=?")) {
+                ps.setString(1, path); ps.setString(2, hash);
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    /** Removes a group with its candidates and history. Its finished downloads stay in the Finished tab. */
+    public CompletableFuture<Void> deleteGroup(String id) {
+        return db.write(c -> {
+            for (String sql : List.of("DELETE FROM state_changes WHERE group_id=?", "DELETE FROM candidates WHERE group_id=?",
+                    "DELETE FROM content_groups WHERE id=?")) {
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setString(1, id);
+                    ps.executeUpdate();
+                }
+            }
+        });
+    }
+
     /** Most recent state changes of a group, newest first. */
     public List<Map<String, Object>> changes(String groupId, int limit) {
         return db.read(c -> {

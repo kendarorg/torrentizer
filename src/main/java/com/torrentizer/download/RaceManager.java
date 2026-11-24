@@ -261,6 +261,19 @@ public final class RaceManager implements AutoCloseable {
         tickGroup(e.groupId());
     }
 
+    /** Forgets the finished downloads of a removed group (their data stays where it is). */
+    public synchronized void forgetGroup(String groupId) {
+        for (String h : List.copyOf(entries.keySet())) {
+            Entry e = entries.get(h);
+            if (e == null || !e.groupId().equals(groupId)) continue;
+            Download d = engine.get(h);
+            if (d != null && d.state() == Download.State.COMPLETE) {
+                discard(h, false);
+                events.accept("download", Map.of("hash", h, "state", "REMOVED"));
+            }
+        }
+    }
+
     /** Stops every download of the group. The data is kept (and resumable) unless asked. */
     public synchronized void stopGroup(String groupId, boolean deleteData) {
         Race r = races.remove(groupId);

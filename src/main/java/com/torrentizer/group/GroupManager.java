@@ -198,6 +198,10 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
                 setGroupState(g, GroupState.COMPLETE, "complete: " + hash, now);
             }
             events.accept("group", summary(g));
+            // Removal moves files and touches the race manager, which is still inside this call: run it on its own thread.
+            Thread remover = new Thread(() -> removeCompleted(groupId), "group-remove");
+            remover.setDaemon(true);
+            remover.start();
         }
 
         @Override public void retired(String groupId, String hash, String reason) {
@@ -393,6 +397,60 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         }
         races.stopGroup(groupId, deleteData);
         events.accept("group", summary(g));
+    }
+
+    /** Automatic removal after completion. If it fails, the group stays listed as complete, with the failure in its history, so Remove can be retried. */
+    private void removeCompleted(String groupId) {
+        try {
+            remove(groupId);
+        } catch (RuntimeException e) {
+            synchronized (lock) {
+                Group g = groups.get(groupId);
+                if (g == null) return;
+                store.logChange(groupId, null, "COMPLETE", "COMPLETE", "not removed: " + e.getMessage(), clock.getAsLong());
+                events.accept("group", summary(g));
+            }
+        }
+    }
+
+    /**
+     * Removes a complete group from the list. Its finished downloads are first moved into the completed folder (unless they
+     * already are there). If a move fails, nothing is removed and the group stays listed.
+     */
+    public void remove(String groupId) {
+        List<Map<String, Object>> finished;
+        Group g;
+        synchronized (lock) {
+            g = group(groupId);
+            if (g.state != GroupState.COMPLETE) throw new IllegalStateException("only complete groups can be removed");
+            finished = store.finishedOf(groupId);
+        }
+        java.nio.file.Path done = java.nio.file.Path.of(downloadSettings.completedDir()).toAbsolutePath().normalize();
+        for (Map<String, Object> f : finished) {
+            String hash = (String) f.get("hash");
+            java.nio.file.Path path = java.nio.file.Path.of((String) f.get("path")).toAbsolutePath().normalize();
+            if (done.equals(path.getParent())) continue; // already moved
+            if (!java.nio.file.Files.isDirectory(path)) continue; // nothing left there to move
+            List<java.nio.file.Path> entries;
+            try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.list(path)) { entries = s.toList(); }
+            catch (java.io.IOException e) { throw new IllegalStateException("could not read " + path + ": " + e.getMessage()); }
+            if (entries.size() != 1) throw new IllegalStateException("expected one downloaded item in " + path + ", found " + entries.size());
+            java.nio.file.Path to;
+            try {
+                to = DownloadRename.moveInto(entries.get(0), done);
+            } catch (java.io.IOException | RuntimeException e) {
+                throw new IllegalStateException("could not move " + entries.get(0).getFileName() + " to " + done + ": " + e.getMessage());
+            }
+            DownloadRename.removeIfEmpty(path);
+            DownloadRename.removeIfEmpty(path.getParent());
+            store.setFinishedPath(hash, to.toString());
+        }
+        races.forgetGroup(groupId);
+        synchronized (lock) {
+            groups.remove(groupId);
+            store.deleteGroup(groupId);
+        }
+        events.accept("group", Map.of("id", groupId, "removed", true));
     }
 
     public void drop(String groupId, String hash) {

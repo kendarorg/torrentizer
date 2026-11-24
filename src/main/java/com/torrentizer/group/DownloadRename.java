@@ -45,4 +45,44 @@ final class DownloadRename {
         if (Files.exists(target)) throw new FileAlreadyExistsException(target.toString());
         return Files.move(top, target);
     }
+
+    /**
+     * Moves a file or folder into {@code into}, keeping its name. Across file systems (Docker volumes) it is copied first and
+     * the original deleted only once the copy is complete; a failed copy is removed and the original left in place.
+     * @throws FileAlreadyExistsException if the name is taken in {@code into}
+     */
+    static Path moveInto(Path src, Path into) throws IOException {
+        Files.createDirectories(into);
+        Path target = into.resolve(src.getFileName().toString());
+        if (Files.exists(target)) throw new FileAlreadyExistsException(target.toString());
+        try {
+            return Files.move(src, target);
+        } catch (IOException sameFsFailed) {
+            // not on the same file system (or refused): copy the tree, then delete the original
+        }
+        try (Stream<Path> w = Files.walk(src)) {
+            for (Path p : w.toList()) {
+                Path t = target.resolve(src.relativize(p).toString());
+                if (Files.isDirectory(p)) Files.createDirectories(t);
+                else Files.copy(p, t);
+            }
+        } catch (IOException e) {
+            deleteTree(target);
+            throw e;
+        }
+        deleteTree(src);
+        return target;
+    }
+
+    /** Deletes the folder if it is empty; a folder with anything left in it is kept. */
+    static void removeIfEmpty(Path dir) {
+        try { Files.deleteIfExists(dir); } catch (IOException ignored) { /* not empty: not ours to delete */ }
+    }
+
+    private static void deleteTree(Path p) throws IOException {
+        if (!Files.exists(p)) return;
+        try (Stream<Path> w = Files.walk(p)) {
+            for (Path x : w.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(x);
+        }
+    }
 }

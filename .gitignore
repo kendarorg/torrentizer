@@ -4,6 +4,7 @@ target/
 # Runtime data (SQLite database, DHT state) and downloaded content
 data/
 downloads/
+completed/
 
 # Jackett: local portable instance and the config dir mounted by docker-compose
 .localJackett/

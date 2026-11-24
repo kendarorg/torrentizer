@@ -51,6 +51,7 @@ public record ServerConfig(String jackettUrl, String jackettApiKey, boolean jack
         if (embedded) url = "http://127.0.0.1:" + jport;
         int port = Integer.parseInt(or(env.apply("PORT"), j.path("port").asText(null), "8080"));
         Path dl = Path.of(or(env.apply("DOWNLOAD_DIR"), j.path("downloadDir").asText(null), "downloads"));
+        Path done = Path.of(or(env.apply("COMPLETED_DIR"), j.path("completedDir").asText(null), "completed"));
         Map<String, String> urls = new HashMap<>();
         j.path("urls").fields().forEachRemaining(e -> urls.put(e.getKey(), e.getValue().asText()));
         Set<String> off = new HashSet<>();
@@ -64,6 +65,7 @@ public record ServerConfig(String jackettUrl, String jackettApiKey, boolean jack
         if (!or(env.apply("PROBE_HASH_CONNECTIONS")).isEmpty()) poll.put("probeHashConnections", env.apply("PROBE_HASH_CONNECTIONS"));
         if (!or(env.apply("PROBE_CONNECT_TIMEOUT_MS")).isEmpty()) poll.put("probeConnectTimeoutMs", env.apply("PROBE_CONNECT_TIMEOUT_MS"));
         poll.put("downloadDir", dl.toString());
+        poll.put("completedDir", done.toString());
         if (!or(env.apply("DOWNLOAD_BLOCK_SIZE")).isEmpty()) poll.put("downloadBlockSize", env.apply("DOWNLOAD_BLOCK_SIZE"));
         if (!or(env.apply("DOWNLOAD_PEER_REQUESTS")).isEmpty()) poll.put("downloadPeerRequests", env.apply("DOWNLOAD_PEER_REQUESTS"));
         if (!or(env.apply("DOWNLOAD_MAX_PEERS")).isEmpty()) poll.put("downloadMaxPeers", env.apply("DOWNLOAD_MAX_PEERS"));

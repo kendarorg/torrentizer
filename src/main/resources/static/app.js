@@ -221,6 +221,15 @@ createApp({
         this.cancelling = null; this.loadGroups();
       } catch (e) { this.error = 'Cancel failed: ' + e.message; }
     },
+    /** Removes a complete group from the list; its finished files are moved to the completed folder first. */
+    async removeGroup(id) {
+      this.error = null;
+      try {
+        await this.api('/api/groups/' + id + '/remove', {});
+        if (this.openGroup && this.openGroup.id === id) this.openGroup = null;
+        this.loadGroups();
+      } catch (e) { this.error = 'Remove failed: ' + e.message; }
+    },
     async candidateAction(hash, action) {
       try { this.openGroup = await this.api('/api/groups/' + this.openGroup.id + '/candidates/' + hash + '/' + action, {}); }
       catch (e) { this.error = e.message; }

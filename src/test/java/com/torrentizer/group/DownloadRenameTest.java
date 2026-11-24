@@ -3,6 +3,7 @@ package com.torrentizer.group;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -46,6 +47,28 @@ class DownloadRenameTest {
     void alreadyNamedIsUnchanged() throws Exception {
         Path f = Files.writeString(dir.resolve("Movie.mkv"), "x");
         assertEquals(f, DownloadRename.apply(dir, "Movie"));
+    }
+
+    @Test
+    void moveIntoMovesFilesAndFoldersAndRefusesTakenNames() throws Exception {
+        Path src = Files.createDirectories(dir.resolve("hash"));
+        Path file = Files.writeString(src.resolve("Movie.mkv"), "data");
+        Path done = dir.resolve("completed");
+        Path moved = DownloadRename.moveInto(file, done);
+        assertEquals(done.resolve("Movie.mkv"), moved);
+        assertFalse(Files.exists(file));
+        assertEquals("data", Files.readString(moved));
+
+        Path folder = Files.createDirectories(dir.resolve("box"));
+        Files.createDirectories(folder.resolve("sub"));
+        Files.writeString(folder.resolve("sub").resolve("a.txt"), "a");
+        Path movedFolder = DownloadRename.moveInto(folder, done);
+        assertEquals("a", Files.readString(movedFolder.resolve("sub").resolve("a.txt")));
+        assertFalse(Files.exists(folder));
+
+        Path again = Files.writeString(dir.resolve("Movie.mkv"), "other");
+        assertThrows(FileAlreadyExistsException.class, () -> DownloadRename.moveInto(again, done));
+        assertTrue(Files.exists(again));
     }
 
     @Test

@@ -8,5 +8,5 @@ FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=build /build/target/torrentizer-1.0.jar /app/torrentizer.jar
 EXPOSE 8080
-VOLUME ["/data", "/downloads"]
+VOLUME ["/data", "/downloads", "/completed"]
 ENTRYPOINT ["java", "-jar", "/app/torrentizer.jar", "--serve"]

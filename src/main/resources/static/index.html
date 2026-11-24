@@ -132,6 +132,7 @@
                 </template>
                 <template v-else>
                   <button class="link" @click="openDetail(g.id)">Open</button>
+                  <button class="link" v-if="g.state === 'COMPLETE'" @click="removeGroup(g.id)" title="Moves the finished file to the completed folder and removes the group from this list">Remove</button>
                   <button class="link danger" v-if="g.state !== 'CANCELLED' && g.state !== 'COMPLETE'" @click="cancelling = g.id; deleteData = false">Cancel</button>
                 </template>
               </td>
@@ -156,7 +157,8 @@
           <label class="inline"><input type="checkbox" v-model="deleteData"> delete partial data</label>
           <button class="danger" @click="cancelGroup(openGroup.id)">Confirm cancel</button><button @click="cancelling = null">Back</button>
         </template>
-        <button v-else-if="openGroup.state !== 'CANCELLED' && openGroup.state !== 'COMPLETE'" class="danger" @click="cancelling = openGroup.id; deleteData = false">Cancel group</button>
+        <button v-else-if="openGroup.state === 'COMPLETE'" @click="removeGroup(openGroup.id)" title="Moves the finished file to the completed folder and removes the group from this list">Remove from list</button>
+        <button v-else-if="openGroup.state !== 'CANCELLED'" class="danger" @click="cancelling = openGroup.id; deleteData = false">Cancel group</button>
       </div>
       <small class="muted">Query: {{ openGroup.query }}
         <span v-if="(openGroup.fileTypes || []).length"> | types: {{ openGroup.fileTypes.join(', ') }}</span>
