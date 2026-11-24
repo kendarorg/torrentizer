@@ -80,10 +80,7 @@
 
     <div class="panels" v-if="searched">
       <section class="card">
-        <h2>Indexers
-          <button :disabled="reloading" @click="reloadIndexers">{{ reloading ? 'Reloading…' : 'Reload Jackett indexers' }}</button>
-        </h2>
-        <p v-if="reloadMsg" class="muted">{{ reloadMsg }}</p>
+        <h2>Indexers</h2>
         <table>
           <thead><tr><th>Name</th><th>Status</th><th class="num">ms</th><th class="num">Results</th><th>Error</th></tr></thead>
           <tbody>
@@ -116,26 +113,30 @@
       <h2>Groups</h2>
       <div class="scroll">
       <table>
-        <thead><tr><th>Name</th><th>State</th><th class="num">Candidates</th><th>Best candidates</th><th>Created</th><th></th></tr></thead>
+        <thead><tr><th>State</th><th class="num">Candidates</th><th>Best candidates</th><th>Created</th><th></th></tr></thead>
         <tbody>
-          <tr v-for="g in groups" :key="g.id">
-            <td class="name"><a href="#" @click.prevent="openDetail(g.id)">{{ g.name }}</a><br><small>{{ g.query }}</small></td>
-            <td><span class="badge" :class="g.state">{{ g.state.replace(/_/g, ' ') }}</span></td>
-            <td class="num">{{ g.counts.downloaded }} downloaded / {{ g.counts.failed }} failed / {{ g.counts.ready }} ready / {{ g.counts.alive }} alive / {{ g.counts.watching }} watching / {{ g.counts.rejected }} rejected / {{ g.counts.total }}</td>
-            <td><div v-for="b in g.best" :key="b.hash"><small><span class="badge" :class="b.state">{{ b.state }}</span> {{ b.name }} ({{ b.confirmedSeeds }} confirmed seeds, {{ b.reachablePeers }} reachable; tracker {{ b.seeders }}S {{ b.leechers }}L)</small></div></td>
-            <td>{{ fmtTime(g.createdAt) }}</td>
-            <td class="num">
-              <template v-if="cancelling === g.id">
-                <span class="inline-form"><label class="inline"><input type="checkbox" v-model="deleteData"> delete partial data</label>
-                <button class="danger" @click="cancelGroup(g.id)">Confirm</button><button @click="cancelling = null">Back</button></span>
-              </template>
-              <template v-else>
-                <button class="link" @click="openDetail(g.id)">Open</button>
-                <button class="link danger" v-if="g.state !== 'CANCELLED' && g.state !== 'COMPLETE'" @click="cancelling = g.id; deleteData = false">Cancel</button>
-              </template>
-            </td>
-          </tr>
-          <tr v-if="!groups.length"><td colspan="6" class="muted">No groups yet. Search, select results and create a group.</td></tr>
+          <template v-for="g in groups" :key="g.id">
+            <tr class="title-row">
+              <td colspan="5" class="name"><a href="#" @click.prevent="openDetail(g.id)">{{ g.name }}</a> <small class="muted">{{ g.query }}</small></td>
+            </tr>
+            <tr>
+              <td><span class="badge" :class="g.state">{{ g.state.replace(/_/g, ' ') }}</span></td>
+              <td class="num">{{ g.counts.downloaded }} downloaded / {{ g.counts.failed }} failed / {{ g.counts.ready }} ready / {{ g.counts.alive }} alive / {{ g.counts.watching }} watching / {{ g.counts.rejected }} rejected / {{ g.counts.total }}</td>
+              <td><div v-for="b in g.best" :key="b.hash"><small><span class="badge" :class="b.state">{{ b.state }}</span> {{ b.name }} ({{ b.confirmedSeeds }} confirmed seeds, {{ b.reachablePeers }} reachable; tracker {{ b.seeders }}S {{ b.leechers }}L)</small></div></td>
+              <td>{{ fmtTime(g.createdAt) }}</td>
+              <td class="num">
+                <template v-if="cancelling === g.id">
+                  <span class="inline-form"><label class="inline"><input type="checkbox" v-model="deleteData"> delete partial data</label>
+                  <button class="danger" @click="cancelGroup(g.id)">Confirm</button><button @click="cancelling = null">Back</button></span>
+                </template>
+                <template v-else>
+                  <button class="link" @click="openDetail(g.id)">Open</button>
+                  <button class="link danger" v-if="g.state !== 'CANCELLED' && g.state !== 'COMPLETE'" @click="cancelling = g.id; deleteData = false">Cancel</button>
+                </template>
+              </td>
+            </tr>
+          </template>
+          <tr v-if="!groups.length"><td colspan="5" class="muted">No groups yet. Search, select results and create a group.</td></tr>
         </tbody>
       </table>
       </div>
@@ -167,37 +168,41 @@
       <h2>Candidates</h2>
       <div class="scroll">
       <table>
-        <thead><tr><th>Name</th><th>State</th><th class="num">Size</th><th class="num" title="Confirmed seeds / reachable peers (probed)">Seeds / reachable</th><th>Probe</th><th>Metadata and content check</th><th class="num" title="Claimed by the trackers, never verified">Tracker S / L</th><th>Trackers</th><th>Expires</th><th></th></tr></thead>
+        <thead><tr><th>State</th><th class="num">Size</th><th class="num" title="Confirmed seeds / reachable peers (probed)">Seeds / reachable</th><th>Probe</th><th>Metadata and content check</th><th class="num" title="Claimed by the trackers, never verified">Tracker S / L</th><th>Trackers</th><th>Expires</th><th></th></tr></thead>
         <tbody>
-          <tr v-for="c in openGroup.candidates" :key="c.hash">
-            <td class="name">{{ c.name }}<span v-if="c.promoted" class="badge"> promoted</span><br><small>{{ c.hash }}</small></td>
-            <td><span class="badge" :class="c.state">{{ c.state }}</span></td>
-            <td class="num">{{ fmtSize(c.sizeBytes) }}</td>
-            <td class="num"><strong>{{ c.confirmedSeeds }}</strong> / {{ c.reachablePeers }}</td>
-            <td><small>{{ c.probe.known }} known, {{ c.probe.tried }} tried, {{ c.probe.dead }} dead, {{ c.probe.inFlight }} connecting</small>
-              <div v-for="p in c.probe.peers" :key="p.address"><small class="muted" :title="p.error || ''"><span class="badge" :class="p.state">{{ p.state }}</span> {{ p.address }} ({{ p.attempts }}x)</small></div></td>
-            <td>
-              <template v-if="c.rejectReason"><span class="fail">Rejected: {{ c.rejectReason }}</span></template>
-              <template v-if="c.metadata">
-                <small>{{ c.metadata.files }} file(s), {{ fmtSize(c.metadata.totalSize) }}, arrived after {{ (c.metadata.arrivedAfterMs / 1000).toFixed(1) }} s;
-                  check <span :class="c.checkPassed ? 'ok' : 'fail'">{{ c.checkPassed ? 'passed' : 'failed' }}</span></small>
-                <details><summary><small>files</small></summary>
-                  <div v-for="f in c.metadata.fileSample" :key="f.path"><small>{{ f.path }} ({{ fmtSize(f.length) }})</small></div>
-                  <small v-if="c.metadata.files > c.metadata.fileSample.length" class="muted">... {{ c.metadata.files - c.metadata.fileSample.length }} more</small>
-                </details>
-              </template>
-              <small v-else-if="!c.rejectReason" class="muted">{{ c.state === 'WATCHING' || c.state === 'ALIVE' ? 'waiting for metadata' : '' }}</small>
-            </td>
-            <td class="num" :title="'Peers discovered: ' + c.peers + ' ' + (c.peerSample || []).join(', ')">{{ c.seeders }} / {{ c.leechers }}</td>
-            <td><div v-for="t in c.trackers" :key="t.url"><small :title="t.lastError || ''"><span class="badge" :class="t.state">{{ t.state }}</span> {{ t.url }}</small></div></td>
-            <td><span v-if="c.download" class="badge" :class="c.download">{{ c.download }}</span> {{ c.state === 'READY' ? 'kept while ready' : fmtTime(c.expiresAt) }}</td>
-            <td class="num">
-              <template v-if="(c.state === 'WATCHING' || c.state === 'ALIVE' || c.state === 'READY') && openGroup.state === 'ACTIVE'">
-                <button class="link" :disabled="c.promoted" @click="candidateAction(c.hash, 'promote')">Promote</button>
-                <button class="link danger" @click="candidateAction(c.hash, 'drop')">Drop</button>
-              </template>
-            </td>
-          </tr>
+          <template v-for="c in openGroup.candidates" :key="c.hash">
+            <tr class="title-row">
+              <td colspan="9" class="name">{{ c.name }} <span v-if="c.promoted" class="badge">promoted</span> <small class="muted">{{ c.hash }}</small></td>
+            </tr>
+            <tr>
+              <td><span class="badge" :class="c.state">{{ c.state }}</span></td>
+              <td class="num">{{ fmtSize(c.sizeBytes) }}</td>
+              <td class="num"><strong>{{ c.confirmedSeeds }}</strong> / {{ c.reachablePeers }}</td>
+              <td><small>{{ c.probe.known }} known, {{ c.probe.tried }} tried, {{ c.probe.dead }} dead, {{ c.probe.inFlight }} connecting</small>
+                <div v-for="p in c.probe.peers" :key="p.address"><small class="muted" :title="p.error || ''"><span class="badge" :class="p.state">{{ p.state }}</span> {{ p.address }} ({{ p.attempts }}x)</small></div></td>
+              <td>
+                <template v-if="c.rejectReason"><span class="fail">Rejected: {{ c.rejectReason }}</span></template>
+                <template v-if="c.metadata">
+                  <small>{{ c.metadata.files }} file(s), {{ fmtSize(c.metadata.totalSize) }}, arrived after {{ (c.metadata.arrivedAfterMs / 1000).toFixed(1) }} s;
+                    check <span :class="c.checkPassed ? 'ok' : 'fail'">{{ c.checkPassed ? 'passed' : 'failed' }}</span></small>
+                  <details><summary><small>files</small></summary>
+                    <div v-for="f in c.metadata.fileSample" :key="f.path"><small>{{ f.path }} ({{ fmtSize(f.length) }})</small></div>
+                    <small v-if="c.metadata.files > c.metadata.fileSample.length" class="muted">... {{ c.metadata.files - c.metadata.fileSample.length }} more</small>
+                  </details>
+                </template>
+                <small v-else-if="!c.rejectReason" class="muted">{{ c.state === 'WATCHING' || c.state === 'ALIVE' ? 'waiting for metadata' : '' }}</small>
+              </td>
+              <td class="num" :title="'Peers discovered: ' + c.peers + ' ' + (c.peerSample || []).join(', ')">{{ c.seeders }} / {{ c.leechers }}</td>
+              <td><div v-for="t in c.trackers" :key="t.url"><small :title="t.lastError || ''"><span class="badge" :class="t.state">{{ t.state }}</span> {{ t.url }}</small></div></td>
+              <td><span v-if="c.download" class="badge" :class="c.download">{{ c.download }}</span> {{ c.state === 'READY' ? 'kept while ready' : fmtTime(c.expiresAt) }}</td>
+              <td class="num">
+                <template v-if="(c.state === 'WATCHING' || c.state === 'ALIVE' || c.state === 'READY') && openGroup.state === 'ACTIVE'">
+                  <button class="link" :disabled="c.promoted" @click="candidateAction(c.hash, 'promote')">Promote</button>
+                  <button class="link danger" @click="candidateAction(c.hash, 'drop')">Drop</button>
+                </template>
+              </td>
+            </tr>
+          </template>
         </tbody>
       </table>
       </div>
@@ -235,7 +240,10 @@
                 <span class="inline-form"><label class="inline"><input type="checkbox" v-model="dlDeleteData"> delete partial data</label>
                 <button class="danger" @click="cancelDownload(d.hash)">Confirm</button><button @click="cancellingDl = null">Back</button></span>
               </template>
-              <button v-else class="link danger" @click="cancellingDl = d.hash; dlDeleteData = false">{{ d.state === 'COMPLETE' ? 'Remove' : 'Cancel' }}</button>
+              <template v-else>
+                <button v-if="d.priority === 'THROTTLED'" class="link" @click="prioritize(d)">Make priority</button>
+                <button class="link danger" @click="cancellingDl = d.hash; dlDeleteData = false">{{ d.state === 'COMPLETE' ? 'Remove' : 'Cancel' }}</button>
+              </template>
             </td>
           </tr>
           <tr v-if="!downloads.length"><td colspan="10" class="muted">No downloads. Downloads start automatically when a group has a ready candidate.</td></tr>
@@ -243,6 +251,33 @@
       </table>
       </div>
       <small class="muted">Each group races two downloads: the faster has priority, the other is throttled. Cancelling one drops its candidate and the next best takes its place.</small>
+    </section>
+  </main>
+
+  <main v-else-if="tab==='finished'">
+    <div v-if="error" class="error">{{ error }}</div>
+    <section class="card">
+      <h2>Finished</h2>
+      <div class="scroll">
+      <table>
+        <thead><tr><th>Name</th><th>Group</th><th class="num">Size</th><th>Completed</th><th>Location</th></tr></thead>
+        <tbody>
+          <template v-for="f in finished" :key="f.hash">
+            <tr class="title-row">
+              <td colspan="5" class="name">{{ f.name }}</td>
+            </tr>
+            <tr>
+              <td><small>{{ f.hash }}</small></td>
+              <td><small>{{ f.groupName }}</small></td>
+              <td class="num">{{ fmtSize(f.sizeBytes) }}</td>
+              <td>{{ fmtTime(f.completedAt) }}</td>
+              <td><small class="muted">{{ f.path }}</small></td>
+            </tr>
+          </template>
+          <tr v-if="!finished.length"><td colspan="5" class="muted">No finished downloads yet.</td></tr>
+        </tbody>
+      </table>
+      </div>
     </section>
   </main>
 
@@ -295,6 +330,12 @@
       <button type="submit" class="primary" :disabled="saving || !dirty()">{{ saving ? 'Saving...' : 'Save settings' }}</button>
       <small class="muted"> Changes apply immediately and are kept across restarts.</small>
     </form>
+    <section class="card">
+      <h2>Jackett indexers</h2>
+      <p class="muted">Adds every public indexer that Jackett knows but has not configured yet. This also runs automatically at startup.</p>
+      <button :disabled="reloading" @click="reloadIndexers">{{ reloading ? 'Reloading…' : 'Reload Jackett indexers' }}</button>
+      <p v-if="reloadMsg" class="muted">{{ reloadMsg }}</p>
+    </section>
     <section class="card">
       <h2>Shutdown</h2>
       <template v-if="stopped"><span class="fail">Application stopped. You can close this page.</span></template>

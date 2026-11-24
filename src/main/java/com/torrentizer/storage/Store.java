@@ -77,6 +77,36 @@ public final class Store {
         });
     }
 
+    /** A download that completed and verified: kept so the Finished tab survives restarts. */
+    public CompletableFuture<Void> saveFinished(String groupId, String hash, String name, long sizeBytes, String path, long at) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("INSERT OR REPLACE INTO finished_downloads(hash,group_id,name,size_bytes,path,completed_at) VALUES(?,?,?,?,?,?)")) {
+                ps.setString(1, hash); ps.setString(2, groupId); ps.setString(3, name); ps.setLong(4, sizeBytes); ps.setString(5, path); ps.setLong(6, at);
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    /** Finished downloads, newest first. */
+    public List<Map<String, Object>> finished() {
+        return db.read(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT f.hash,f.group_id,g.name,f.name,f.size_bytes,f.path,f.completed_at "
+                    + "FROM finished_downloads f LEFT JOIN content_groups g ON g.id=f.group_id ORDER BY f.completed_at DESC")) {
+                List<Map<String, Object>> out = new ArrayList<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("hash", rs.getString(1)); m.put("groupId", rs.getString(2)); m.put("groupName", rs.getString(3));
+                        m.put("name", rs.getString(4)); m.put("sizeBytes", rs.getLong(5)); m.put("path", rs.getString(6));
+                        m.put("completedAt", rs.getLong(7));
+                        out.add(m);
+                    }
+                }
+                return out;
+            }
+        });
+    }
+
     /** Most recent state changes of a group, newest first. */
     public List<Map<String, Object>> changes(String groupId, int limit) {
         return db.read(c -> {

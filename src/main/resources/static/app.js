@@ -7,6 +7,7 @@ createApp({
         { id: 'search', label: 'Search' },
         { id: 'groups', label: 'Groups' },
         { id: 'downloads', label: 'Downloads' },
+        { id: 'finished', label: 'Finished' },
         { id: 'trackers', label: 'Trackers' },
         { id: 'settings', label: 'Settings' },
       ],
@@ -22,6 +23,7 @@ createApp({
       filtered: { quoted: 0, fileType: 0, size: 0 },
       selected: [], groupName: '', creating: false,
       downloads: [], cancellingDl: null, dlDeleteData: false,
+      finished: [],
       groups: [], openGroup: null, cancelling: null, deleteData: false, live: false,
       trackers: [],
       settings: {}, form: {}, conn: null, saving: false, saved: false,
@@ -97,6 +99,7 @@ createApp({
       this.error = null; this.saved = false;
       if (t === 'groups') this.refresh();
       if (t === 'downloads') this.loadDownloads();
+      if (t === 'finished') this.loadFinished();
       if (t === 'trackers') this.loadTrackers();
       if (t === 'settings') this.loadSettings();
     },
@@ -126,6 +129,16 @@ createApp({
     },
     async loadDownloads() {
       try { this.downloads = await this.api('/api/downloads'); } catch (e) { this.error = 'Could not load downloads: ' + e.message; }
+    },
+    async loadFinished() {
+      try { this.finished = await this.api('/api/finished'); } catch (e) { this.error = 'Could not load finished downloads: ' + e.message; }
+    },
+    /** Gives a throttled download the priority (the race's full rate); the one that had it becomes throttled. */
+    async prioritize(d) {
+      try {
+        await this.api('/api/groups/' + d.groupId + '/candidates/' + d.hash + '/promote', {});
+        this.downloads = await this.api('/api/downloads');
+      } catch (e) { this.error = 'Priority failed: ' + e.message; }
     },
     async cancelDownload(hash) {
       try {

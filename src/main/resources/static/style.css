@@ -30,7 +30,9 @@ table { width:100%; border-collapse:collapse; }
 th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
 .num { text-align:right; white-space:nowrap; }
 td.name { word-break:break-word; } td.name a { color:var(--accent); text-decoration:none; }
-.muted, small { color:var(--muted); }
+/* one entry = a full-width title row followed by its detail row */
+tr.title-row td { font-weight:600; padding-bottom:0; border-top:1px solid var(--border, #ddd); }
+tbody tr.title-row:first-child td { border-top:none; }.muted, small { color:var(--muted); }
 .ok { color:var(--ok); font-weight:600; } .fail { color:var(--bad); font-weight:600; }
 .warning, .error { padding:8px 12px; border-radius:6px; margin-bottom:10px; }
 .warning { background:var(--warn-bg); } .error { background:var(--err-bg); }

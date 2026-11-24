@@ -205,6 +205,24 @@ public class JackettManager {
         return new int[] {ok.get(), ids.size()};
     }
 
+    /**
+     * Adds the public indexers to a Jackett we did not start (e.g. the docker container), in the background. Jackett may
+     * still be starting, so it retries every 10 s for up to 5 minutes. Safe to run on every start: only missing ones are added.
+     */
+    public static void autoAddPublicIndexers(Info info) {
+        Thread.ofVirtual().start(() -> {
+            for (int attempt = 1; attempt <= 30; attempt++) {
+                try {
+                    addPublicIndexers(info.baseUrl(), info.apiKey());
+                    return;
+                } catch (Exception e) {
+                    System.err.println("Could not add Jackett public indexers (attempt " + attempt + "): " + e.getMessage());
+                    try { Thread.sleep(10_000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return; }
+                }
+            }
+        });
+    }
+
     private static String get(HttpClient c, String url) throws IOException, InterruptedException {
         String body = c.send(HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30)).GET().build(),
                 HttpResponse.BodyHandlers.ofString()).body();

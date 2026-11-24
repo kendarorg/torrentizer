@@ -188,6 +188,8 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             synchronized (lock) {
                 g = group(groupId);
                 if (g.state != GroupState.ACTIVE) return;
+                Candidate won = g.candidates.get(hash);
+                if (won != null) store.saveFinished(g.id, hash, won.name, won.sizeBytes, dir.toString(), now);
                 for (Candidate c : g.candidates.values()) {
                     if (c.hash.equals(hash)) retire(g, c, CandidateState.DOWNLOADED, "download complete and verified: " + dir, now);
                     else if (c.state.live()) retire(g, c, CandidateState.DROPPED, "another download completed", now);
@@ -224,6 +226,11 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
     }
 
     /** Every download the race knows, running or finished, with its group. */
+    /** Downloads that completed and verified, newest first. */
+    public List<Map<String, Object>> finishedDownloads() {
+        return store.finished();
+    }
+
     public List<Map<String, Object>> downloadViews() {
         List<Map<String, Object>> out = races.views();
         synchronized (lock) {

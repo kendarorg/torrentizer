@@ -105,6 +105,7 @@ public class WebServer implements AutoCloseable {
                         size(b.path("minSize")), size(b.path("maxSize")))));
             }
             case "/api/downloads" -> json(x, 200, groups.downloadViews());
+            case "/api/finished" -> json(x, 200, groups.finishedDownloads());
             case "/api/trackers" -> json(x, 200, groups.trackers());
             case "/api/trackers/enable" -> {
                 if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }

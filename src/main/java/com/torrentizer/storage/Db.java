@@ -53,6 +53,9 @@ public final class Db implements AutoCloseable {
               name TEXT PRIMARY KEY, requests INTEGER NOT NULL, failures INTEGER NOT NULL, total_ms INTEGER NOT NULL, last_error TEXT);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS download_progress(hash TEXT PRIMARY KEY, verified BLOB NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS finished_downloads(
+              hash TEXT PRIMARY KEY, group_id TEXT NOT NULL, name TEXT, size_bytes INTEGER NOT NULL DEFAULT 0,
+              path TEXT NOT NULL, completed_at INTEGER NOT NULL);
             """;
 
     private final String url;

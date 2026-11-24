@@ -34,16 +34,24 @@ public final class Server {
             jackett = new JackettEngine(embedded.startAsync());
             System.err.println("No Jackett configured: running a portable Jackett in " + java.nio.file.Path.of(".localJackett").toAbsolutePath());
         } else if (!cfg.jackettApiKey().isEmpty()) {
-            jackett = new JackettEngine(CompletableFuture.completedFuture(Optional.of(new JackettManager.Info(cfg.jackettUrl(), cfg.jackettApiKey()))));
+            JackettManager.Info ext = new JackettManager.Info(cfg.jackettUrl(), cfg.jackettApiKey());
+            JackettManager.autoAddPublicIndexers(ext);
+            jackett = new JackettEngine(CompletableFuture.completedFuture(Optional.of(ext)));
         } else {
             jackett = new JackettEngine(CompletableFuture.supplyAsync(() -> {
                 for (int i = 0; i < 120; i++) {
                     String k = JackettManager.readApiKey(cfg.jackettConfigDir());
-                    if (k != null) return Optional.of(new JackettManager.Info(cfg.jackettUrl(), k));
+                    if (k != null) {
+                        JackettManager.Info ext = new JackettManager.Info(cfg.jackettUrl(), k);
+                        JackettManager.autoAddPublicIndexers(ext);
+                        return Optional.of(ext);
+                    }
                     try { Thread.sleep(1000); } catch (InterruptedException e) { return Optional.<JackettManager.Info>empty(); }
                 }
                 System.err.println("No Jackett API key found in " + cfg.jackettConfigDir() + "; using default key " + JackettManager.DEFAULT_API_KEY);
-                return Optional.of(new JackettManager.Info(cfg.jackettUrl(), JackettManager.DEFAULT_API_KEY));
+                JackettManager.Info ext = new JackettManager.Info(cfg.jackettUrl(), JackettManager.DEFAULT_API_KEY);
+                JackettManager.autoAddPublicIndexers(ext);
+                return Optional.of(ext);
             }));
         }
         SearchService service = new SearchService(Engines.builtin((n, d) -> cfg.engineUrls().getOrDefault(n, d), n -> !cfg.disabledEngines().contains(n)), jackett, stats);
