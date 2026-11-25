@@ -79,6 +79,7 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             dhtSettings = DhtSettings.fromMap(merged);
             adaptiveSettings = AdaptiveSettings.fromMap(merged);
         } catch (IllegalArgumentException ignored) { /* keep defaults */ }
+        ensureDirs();
         Map<String, TrackerHealth.Snapshot> persistedHealth = new HashMap<>(store.loadTrackerHealth());
         TrackerHealth.Snapshot dhtHealth = persistedHealth.remove(DhtPoller.NAME);
         this.polls = new PollManager(clients == null ? PollManager.defaultClients(() -> settings) : clients, () -> settings, this, persistedHealth, random, startPollers);
@@ -301,6 +302,7 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         settings = s;
         probeSettings = p;
         downloadSettings = d;
+        ensureDirs();
         dhtSettings = dh;
         adaptiveSettings = a;
         probes.budget().configure(a.policy(), p.globalConnections());
@@ -539,6 +541,14 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             throw new IllegalStateException("could not rename: " + e.getMessage());
         }
         return store.finished();
+    }
+
+    /** Creates the download and completed folders if they do not exist (at startup and whenever the settings change them). */
+    private void ensureDirs() {
+        for (String d : new String[] {downloadSettings.downloadDir(), downloadSettings.completedDir()}) {
+            try { java.nio.file.Files.createDirectories(java.nio.file.Path.of(d)); }
+            catch (java.io.IOException | RuntimeException e) { System.err.println("could not create folder " + d + ": " + e.getMessage()); }
+        }
     }
 
     /** The folder partial and unmoved downloads are written to (current setting). */

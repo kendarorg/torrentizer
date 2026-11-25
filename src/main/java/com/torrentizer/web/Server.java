@@ -66,6 +66,9 @@ public final class Server {
         com.torrentizer.ytdlp.YtDlp ytdlp = new com.torrentizer.ytdlp.YtDlp(cfg.dataDir(), System.getenv("YTDLP_PATH"));
         com.torrentizer.ytdlp.YtDlpDownloads ytDownloads = new com.torrentizer.ytdlp.YtDlpDownloads(ytdlp, () -> java.nio.file.Path.of(groups.completedDir()),
                 cfg.downloadDir().resolve("yt-dlp"), 2, events::publish);
+        for (java.nio.file.Path d : new java.nio.file.Path[] {cfg.dataDir(), cfg.downloadDir().resolve("yt-dlp")}) {
+            try { java.nio.file.Files.createDirectories(d); } catch (java.io.IOException e) { System.err.println("could not create folder " + d + ": " + e.getMessage()); }
+        }
         web.setYtDlp(ytdlp, ytDownloads);
         web.start();
         JackettManager jm = embedded;

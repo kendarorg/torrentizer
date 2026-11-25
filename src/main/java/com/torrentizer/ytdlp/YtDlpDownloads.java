@@ -87,6 +87,7 @@ public class YtDlpDownloads implements AutoCloseable {
         Job j = new Job(url, title, format);
         String n = name == null ? "" : name.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "").trim();
         j.name = n.isEmpty() || n.equals(".") || n.equals("..") ? null : n;
+        if (j.name != null) j.title = j.name;
         jobs.put(j.id, j);
         publish(j);
         pool.execute(() -> run(j));
@@ -186,7 +187,7 @@ public class YtDlpDownloads implements AutoCloseable {
             }
             int code = p.waitFor();
             if (j.cancelRequested) j.state = State.CANCELLED;
-            else if (code == 0) { j.state = State.DONE; j.percent = 100; j.speedBps = 0; j.etaSec = -1; }
+            else if (code == 0) { enforceName(j); j.state = State.DONE; j.percent = 100; j.speedBps = 0; j.etaSec = -1; }
             else { j.state = State.FAILED; j.error = tail.toString().trim().lines().filter(s -> s.startsWith("ERROR")).findFirst().orElse("yt-dlp exited with code " + code); }
         } catch (IOException e) {
             j.state = State.FAILED; j.error = String.valueOf(e.getMessage());
@@ -195,6 +196,22 @@ public class YtDlpDownloads implements AutoCloseable {
         } finally {
             publish(j);
         }
+    }
+
+    /** yt-dlp may add format ids or other decorations (e.g. "name.f137.mp4"); a name the user set must stay exactly as typed. */
+    private static void enforceName(Job j) {
+        if (j.name == null || j.file == null) return;
+        try {
+            Path from = Path.of(j.file);
+            String fn = from.getFileName().toString();
+            int dot = fn.lastIndexOf('.');
+            String ext = dot > 0 ? fn.substring(dot) : "";
+            if (fn.equals(j.name + ext)) return;
+            Path to = from.resolveSibling(j.name + ext);
+            if (Files.exists(to)) return;
+            Files.move(from, to);
+            j.file = to.toString();
+        } catch (IOException | RuntimeException e) { System.err.println("could not apply the chosen name: " + e.getMessage()); }
     }
 
     List<String> command(Job j) throws IOException, InterruptedException {
