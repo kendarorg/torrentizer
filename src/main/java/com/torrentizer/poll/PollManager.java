@@ -112,6 +112,18 @@ public final class PollManager implements AutoCloseable {
         return health.size();
     }
 
+    /** Forgets the health of every tracker that has no hashes (no poller). Returns their URLs. */
+    public synchronized List<String> forgetUnused() {
+        List<String> out = new ArrayList<>();
+        for (Iterator<String> it = health.keySet().iterator(); it.hasNext(); ) {
+            String url = it.next();
+            if (pollers.containsKey(url)) continue;
+            it.remove();
+            out.add(url);
+        }
+        return out;
+    }
+
     public synchronized boolean polling(String url) { return pollers.containsKey(url); }
 
     public synchronized int pollerCount() { return pollers.size(); }

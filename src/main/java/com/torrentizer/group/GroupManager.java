@@ -223,6 +223,7 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         try {
             java.nio.file.Path to = DownloadRename.apply(dir, g.name);
             store.logChange(g.id, hash, null, "renamed", to.getFileName().toString(), now);
+            store.renameFinished(hash, to.getFileName().toString(), dir.toString());
         } catch (java.io.IOException | RuntimeException e) {
             store.logChange(g.id, hash, null, "rename failed", e.getMessage(), now);
         }
@@ -252,6 +253,7 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             for (Map<String, Object> m : out) {
                 Group g = groups.get((String) m.get("groupId"));
                 m.put("groupName", g == null ? null : g.name);
+                m.put("title", g != null && g.renameFile ? g.name : null);
             }
         }
         return out;
@@ -260,6 +262,16 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
     /** Cancels one download: the candidate is dropped and the next best takes its slot. */
     public void cancelDownload(String hash, boolean deleteData) {
         races.cancelDownload(lower(hash), deleteData);
+    }
+
+    /** Cancels or removes several downloads. Returns the hashes that failed, with the reason. */
+    public Map<String, String> cancelDownloads(Collection<String> hashes, boolean deleteData) {
+        Map<String, String> failed = new java.util.LinkedHashMap<>();
+        for (String h : hashes) {
+            try { cancelDownload(h, deleteData); }
+            catch (RuntimeException e) { failed.put(h, e.getMessage()); }
+        }
+        return failed;
     }
 
     public PollSettings settings() { return settings; }
@@ -399,17 +411,65 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         events.accept("group", summary(g));
     }
 
-    /** Automatic removal after completion. If it fails, the group stays listed as complete, with the failure in its history, so Remove can be retried. */
+    /**
+     * Automatic removal after completion. If moving the files fails they stay where they were downloaded (the Finished tab
+     * shows that path) and the group is removed anyway: complete groups are never listed.
+     */
     private void removeCompleted(String groupId) {
         try {
             remove(groupId);
         } catch (RuntimeException e) {
-            synchronized (lock) {
-                Group g = groups.get(groupId);
-                if (g == null) return;
-                store.logChange(groupId, null, "COMPLETE", "COMPLETE", "not removed: " + e.getMessage(), clock.getAsLong());
-                events.accept("group", summary(g));
-            }
+            System.err.println("group " + groupId + ": finished files not moved: " + e.getMessage());
+            forget(groupId);
+        }
+    }
+
+    /** Deletes several groups (see {@link #delete(String, boolean)}). Returns the ids that could not be deleted, with the reason. */
+    public Map<String, String> delete(Collection<String> groupIds, boolean deleteData) {
+        Map<String, String> failed = new java.util.LinkedHashMap<>();
+        for (String id : groupIds) {
+            try { delete(id, deleteData); }
+            catch (RuntimeException e) { failed.put(id, e.getMessage()); }
+        }
+        return failed;
+    }
+
+    /**
+     * Deletes a group whatever its state: live candidates are stopped, running downloads cancelled and the group with its
+     * history is removed. deleteData also deletes the group's data in the download folder. A complete group's finished
+     * files are moved to the completed folder, never deleted.
+     */
+    public void delete(String groupId, boolean deleteData) {
+        long now = clock.getAsLong();
+        boolean complete;
+        synchronized (lock) {
+            Group g = group(groupId);
+            complete = g.state == GroupState.COMPLETE;
+            if (!complete) for (Candidate c : g.candidates.values()) if (c.state.live()) retire(g, c, CandidateState.DROPPED, "group deleted", now);
+        }
+        if (complete) { remove(groupId); return; }
+        races.stopGroup(groupId, deleteData);
+        races.forgetGroup(groupId);
+        if (deleteData) deleteTree(java.nio.file.Path.of(downloadSettings.downloadDir()).resolve(groupId));
+        forget(groupId);
+    }
+
+    /** Drops the group from memory and storage. Its finished downloads stay in the Finished tab. */
+    private void forget(String groupId) {
+        races.forgetGroup(groupId);
+        synchronized (lock) {
+            groups.remove(groupId);
+            store.deleteGroup(groupId);
+        }
+        events.accept("group", Map.of("id", groupId, "removed", true));
+    }
+
+    private static void deleteTree(java.nio.file.Path dir) {
+        if (!java.nio.file.Files.isDirectory(dir)) return;
+        try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.walk(dir)) {
+            for (java.nio.file.Path p : s.sorted(java.util.Comparator.reverseOrder()).toList()) java.nio.file.Files.deleteIfExists(p);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("could not delete " + dir + ": " + e.getMessage());
         }
     }
 
@@ -445,13 +505,42 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             DownloadRename.removeIfEmpty(path.getParent());
             store.setFinishedPath(hash, to.toString());
         }
-        races.forgetGroup(groupId);
-        synchronized (lock) {
-            groups.remove(groupId);
-            store.deleteGroup(groupId);
-        }
-        events.accept("group", Map.of("id", groupId, "removed", true));
+        forget(groupId);
     }
+
+    /** Renames the file or folder of a finished download on disk and in the Finished list. */
+    public List<Map<String, Object>> renameFinished(String hash, String newName) {
+        String name = DownloadRename.sanitize(newName);
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) throw new IllegalArgumentException("name has no usable characters");
+        Map<String, Object> f = store.finished().stream().filter(m -> hash.equals(m.get("hash"))).findFirst()
+                .orElseThrow(() -> new java.util.NoSuchElementException("no such finished download"));
+        java.nio.file.Path path = java.nio.file.Path.of((String) f.get("path")).toAbsolutePath().normalize();
+        java.nio.file.Path done = java.nio.file.Path.of(downloadSettings.completedDir()).toAbsolutePath().normalize();
+        try {
+            java.nio.file.Path entry = path, newPath = path;
+            if (!done.equals(path.getParent()) && java.nio.file.Files.isDirectory(path)) {
+                List<java.nio.file.Path> entries;
+                try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.list(path)) { entries = s.toList(); }
+                if (entries.size() != 1) throw new IllegalStateException("expected one item in " + path);
+                entry = entries.get(0);
+            } else newPath = path.resolveSibling(name);
+            java.nio.file.Path target = entry.resolveSibling(name);
+            if (!target.equals(entry)) {
+                if (java.nio.file.Files.exists(target)) throw new IllegalStateException("a file named " + name + " already exists");
+                java.nio.file.Files.move(entry, target);
+            }
+            store.renameFinished(hash, name, newPath.toString());
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("could not rename: " + e.getMessage());
+        }
+        return store.finished();
+    }
+
+    /** The folder partial and unmoved downloads are written to (current setting). */
+    public String downloadDir() { return downloadSettings.downloadDir(); }
+
+    /** The folder finished downloads are moved into (current setting). */
+    public String completedDir() { return downloadSettings.completedDir(); }
 
     public void drop(String groupId, String hash) {
         long now = clock.getAsLong();
@@ -734,7 +823,7 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
     public List<Map<String, Object>> list() {
         synchronized (lock) {
             List<Map<String, Object>> out = new ArrayList<>();
-            for (Group g : groups.values()) out.add(summary(g));
+            for (Group g : groups.values()) if (g.state != GroupState.COMPLETE) out.add(summary(g)); // complete ones are in Finished
             out.sort((a, b) -> Long.compare((Long) b.get("createdAt"), (Long) a.get("createdAt")));
             return out;
         }
@@ -886,6 +975,16 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             n++;
         }
         return n;
+    }
+
+    /**
+     * Forgets the trackers that no watched hash lists any more, with their health (failures, backoff, disabled state).
+     * They come back with a clean record when a new candidate lists them. Returns how many were removed.
+     */
+    public int clearUnusedTrackers() {
+        List<String> removed = polls.forgetUnused();
+        for (String url : removed) store.deleteTrackerHealth(url);
+        return removed.size();
     }
 
     public List<Map<String, Object>> trackers() {

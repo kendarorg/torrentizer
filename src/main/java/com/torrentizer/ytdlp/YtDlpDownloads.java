@@ -1,0 +1,234 @@
+package com.torrentizer.ytdlp;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.BiConsumer;
+
+/** Runs yt-dlp downloads (at most {@code maxParallel} at a time), tracks their progress and publishes changes as "ytdlp" events. */
+public class YtDlpDownloads implements AutoCloseable {
+    public enum State { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
+
+    public static final class Job {
+        public final String id = UUID.randomUUID().toString();
+        public final String url, format;
+        public volatile String title;
+        public volatile State state = State.QUEUED;
+        public volatile double percent;
+        public volatile long speedBps = 0, etaSec = -1;
+        public volatile String file, error, name;
+        public final long createdAt = System.currentTimeMillis();
+        volatile Process process;
+        volatile boolean cancelRequested;
+
+        public Job(String url, String title) { this(url, title, null); }
+
+        public Job(String url, String title, String format) {
+            this.format = format == null || format.isBlank() ? null : format.trim();
+            this.url = url; this.title = title == null || title.isBlank() ? url : title; }
+
+        public Map<String, Object> view() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", id); m.put("url", url); m.put("title", title); m.put("state", state.name());
+            m.put("percent", Math.round(percent * 10) / 10.0); m.put("speedBps", speedBps);
+            m.put("etaSec", etaSec < 0 ? null : etaSec); m.put("file", file); m.put("error", error); m.put("createdAt", createdAt);
+            return m;
+        }
+    }
+
+    private final YtDlp ytdlp;
+    private final java.util.function.Supplier<Path> outDirSupplier;
+    private final Path tempDir;
+    private final BiConsumer<String, Object> events;
+    private final Map<String, Job> jobs = new ConcurrentHashMap<>();
+    private final ExecutorService pool;
+
+    public YtDlpDownloads(YtDlp ytdlp, java.util.function.Supplier<Path> outDir, Path tempDir, int maxParallel, BiConsumer<String, Object> events) {
+        this.ytdlp = ytdlp;
+        this.outDirSupplier = outDir;
+        this.tempDir = tempDir;
+        this.events = events;
+        this.pool = Executors.newFixedThreadPool(maxParallel, r -> { Thread t = new Thread(r, "ytdlp-download"); t.setDaemon(true); return t; });
+    }
+
+    /** Kills every yt-dlp process left on this machine (e.g. by a previous run), with its children. Returns how many were killed. */
+    public static int killStrays() {
+        long self = ProcessHandle.current().pid();
+        int[] n = {0};
+        ProcessHandle.allProcesses().filter(h -> h.pid() != self).filter(h -> h.info().command()
+                .map(c -> Path.of(c).getFileName().toString().toLowerCase(java.util.Locale.ROOT).startsWith("yt-dlp")).orElse(false))
+                .forEach(h -> {
+                    try { h.descendants().forEach(ProcessHandle::destroyForcibly); h.destroyForcibly(); n[0]++; }
+                    catch (RuntimeException ignored) { /* already gone or not permitted */ }
+                });
+        return n[0];
+    }
+
+    public Path tempDir() { return tempDir; }
+
+    /** True while a download is queued or running. */
+    public boolean hasActive() { return jobs.values().stream().anyMatch(j -> j.state == State.QUEUED || j.state == State.RUNNING); }
+
+    public Path outDir() { return outDirSupplier.get(); }
+
+    public Job add(String url, String title) { return add(url, title, null); }
+
+    /** format is a yt-dlp format selector (e.g. "137+bestaudio" or "bestaudio"); null/blank means yt-dlp's default best. */
+    public Job add(String url, String title, String format) { return add(url, title, format, null); }
+
+    /** name, when not blank, replaces the file name without its extension (illegal characters are removed). */
+    public Job add(String url, String title, String format, String name) {
+        if (url == null || !url.matches("(?i)https?://.+")) throw new IllegalArgumentException("an http(s) URL is required");
+        Job j = new Job(url, title, format);
+        String n = name == null ? "" : name.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "").trim();
+        j.name = n.isEmpty() || n.equals(".") || n.equals("..") ? null : n;
+        jobs.put(j.id, j);
+        publish(j);
+        pool.execute(() -> run(j));
+        return j;
+    }
+
+    public List<Map<String, Object>> list() {
+        return jobs.values().stream().sorted(Comparator.comparingLong((Job j) -> j.createdAt).reversed()).map(Job::view).toList();
+    }
+
+    /** Renames the file of a finished download on disk and in the list. */
+    public Job rename(String id, String newName) {
+        Job j = jobs.get(id);
+        if (j == null) throw new NoSuchElementException("no such download");
+        if (j.state != State.DONE || j.file == null) throw new IllegalStateException("download is not finished");
+        String name = newName == null ? "" : newName.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "").trim();
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) throw new IllegalArgumentException("name has no usable characters");
+        Path from = Path.of(j.file), to = from.resolveSibling(name);
+        try {
+            if (!to.equals(from)) {
+                if (Files.exists(to)) throw new IllegalStateException("a file named " + name + " already exists");
+                Files.move(from, to);
+            }
+        } catch (java.io.IOException e) { throw new IllegalStateException("could not rename: " + e.getMessage()); }
+        j.file = to.toString();
+        publish(j);
+        return j;
+    }
+
+    public void cancel(String id) {
+        Job j = jobs.get(id);
+        if (j == null) throw new NoSuchElementException("no such download");
+        j.cancelRequested = true;
+        kill(j.process);
+        if (j.state == State.QUEUED || j.state == State.RUNNING) { j.state = State.CANCELLED; j.speedBps = 0; j.etaSec = -1; publish(j); }
+    }
+
+    /** Stops yt-dlp together with its children (ffmpeg, or the real process behind a launcher), which would otherwise keep the pipe open. */
+    private static void kill(Process p) {
+        if (p == null) return;
+        p.descendants().forEach(ProcessHandle::destroyForcibly);
+        p.destroyForcibly();
+    }
+
+    /** Deletes jobs from the list; queued and running ones are cancelled first. With deleteData the downloaded file is deleted too. Returns id -> reason for the ones that failed. */
+    public Map<String, String> delete(Collection<String> ids, boolean deleteData) {
+        Map<String, String> failed = new LinkedHashMap<>();
+        for (String id : ids) {
+            Job j = jobs.get(id);
+            if (j == null) { failed.put(id, "no such download"); continue; }
+            cancel(id);
+            jobs.remove(id);
+            if (deleteData && j.file != null) {
+                try { Files.deleteIfExists(Path.of(j.file)); } catch (IOException | RuntimeException e) { failed.put(id, "could not delete " + j.file + ": " + e.getMessage()); }
+            }
+        }
+        return failed;
+    }
+
+    /** Removes finished, failed and cancelled jobs from the list (files stay on disk). */
+    public int clearFinished() {
+        int n = 0;
+        for (Job j : List.copyOf(jobs.values())) {
+            if (j.state == State.DONE || j.state == State.FAILED || j.state == State.CANCELLED) { jobs.remove(j.id); n++; }
+        }
+        return n;
+    }
+
+    private void publish(Job j) { if (!jobs.containsKey(j.id)) return; events.accept("ytdlp", j.view()); }
+
+    private void run(Job j) {
+        if (j.cancelRequested) { j.state = State.CANCELLED; publish(j); return; }
+        j.state = State.RUNNING;
+        publish(j);
+        try {
+            Files.createDirectories(outDir());
+            Files.createDirectories(tempDir);
+            Process p = new ProcessBuilder(command(j)).redirectErrorStream(true).start();
+            j.process = p;
+            if (j.cancelRequested) kill(p);
+            StringBuilder tail = new StringBuilder();
+            long lastPublish = 0;
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (line.startsWith("TZTITLE:")) { String t = line.substring(8).trim(); if (!t.isEmpty() && t.equals(j.url)) { /* keep */ } else if (!t.isEmpty() && j.title.equals(j.url)) { j.title = t; publish(j); } continue; }
+                    if (line.startsWith("TZFILE:")) { j.file = line.substring(7).trim(); continue; }
+                    if (line.startsWith("TZPROG ")) {
+                        parseProgress(j, line);
+                        long now = System.currentTimeMillis();
+                        if (now - lastPublish > 500) { publish(j); lastPublish = now; }
+                        continue;
+                    }
+                    if (line.startsWith("ERROR")) tail.setLength(0);
+                    if (tail.length() < 2000) tail.append(line).append('\n');
+                }
+            }
+            int code = p.waitFor();
+            if (j.cancelRequested) j.state = State.CANCELLED;
+            else if (code == 0) { j.state = State.DONE; j.percent = 100; j.speedBps = 0; j.etaSec = -1; }
+            else { j.state = State.FAILED; j.error = tail.toString().trim().lines().filter(s -> s.startsWith("ERROR")).findFirst().orElse("yt-dlp exited with code " + code); }
+        } catch (IOException e) {
+            j.state = State.FAILED; j.error = String.valueOf(e.getMessage());
+        } catch (InterruptedException e) {
+            j.state = State.CANCELLED; Thread.currentThread().interrupt();
+        } finally {
+            publish(j);
+        }
+    }
+
+    List<String> command(Job j) throws IOException, InterruptedException {
+        List<String> c = new ArrayList<>(List.of(ytdlp.ensure()));
+        try { ytdlp.ffmpeg().ensure(); } catch (IOException e) { System.err.println("ffmpeg unavailable, merging formats may fail: " + e.getMessage()); }
+        if (ytdlp.ffmpeg().location() != null) { c.add("--ffmpeg-location"); c.add(ytdlp.ffmpeg().location()); }
+        if (j.format != null) { c.add("-f"); c.add(j.format); }
+        c.addAll(List.of("--no-playlist", "--newline", "--progress", "--no-simulate", "--no-colors",
+                "-P", "home:" + outDir(), "-P", "temp:" + tempDir,
+                "-o", j.name != null ? j.name.replace("%", "%%") + ".%(ext)s" : "%(title).150B [%(id)s].%(ext)s",
+                "--progress-template", "download:TZPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s",
+                "--print", "before_dl:TZTITLE:%(title)s", "--print", "after_move:TZFILE:%(filepath)s", "--", j.url));
+        return c;
+    }
+
+    /** "TZPROG downloaded total estimate speed eta", each possibly "NA". */
+    static void parseProgress(Job j, String line) {
+        String[] f = line.split("\\s+");
+        if (f.length < 6) return;
+        double done = num(f[1]), total = num(f[2]);
+        if (Double.isNaN(total) || total <= 0) total = num(f[3]);
+        if (!Double.isNaN(done) && !Double.isNaN(total) && total > 0) j.percent = Math.min(100, 100 * done / total);
+        double speed = num(f[4]), eta = num(f[5]);
+        j.speedBps = Double.isNaN(speed) ? 0 : (long) speed;
+        j.etaSec = Double.isNaN(eta) ? -1 : (long) eta;
+    }
+
+    private static double num(String s) {
+        try { return Double.parseDouble(s); } catch (NumberFormatException e) { return Double.NaN; }
+    }
+
+    @Override
+    public void close() {
+        for (Job j : jobs.values()) { j.cancelRequested = true; Process p = j.process; kill(p); }
+        pool.shutdownNow();
+    }
+}

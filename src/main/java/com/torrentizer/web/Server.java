@@ -61,9 +61,15 @@ public final class Server {
         groups.startSweeper();
         WebServer web = new WebServer(cfg.port(), service, stats, groups, events);
         web.setJackett(jackett);
+        int strays = com.torrentizer.ytdlp.YtDlpDownloads.killStrays();
+        if (strays > 0) System.err.println("killed " + strays + " leftover yt-dlp process(es)");
+        com.torrentizer.ytdlp.YtDlp ytdlp = new com.torrentizer.ytdlp.YtDlp(cfg.dataDir(), System.getenv("YTDLP_PATH"));
+        com.torrentizer.ytdlp.YtDlpDownloads ytDownloads = new com.torrentizer.ytdlp.YtDlpDownloads(ytdlp, () -> java.nio.file.Path.of(groups.completedDir()),
+                cfg.downloadDir().resolve("yt-dlp"), 2, events::publish);
+        web.setYtDlp(ytdlp, ytDownloads);
         web.start();
         JackettManager jm = embedded;
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> { if (jm != null) jm.stop(); web.close(); groups.close(); db.close(); }));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> { if (jm != null) jm.stop(); web.close(); ytDownloads.close(); groups.close(); db.close(); }));
         System.err.println("Listening on port " + web.port() + " (Jackett: " + cfg.jackettUrl() + ")");
         Thread.currentThread().join();
         return 0;

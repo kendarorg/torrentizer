@@ -23,7 +23,7 @@
 
   <main v-if="tab==='search'">
     <form class="card" @submit.prevent="search">
-      <label class="block">Query
+      <label class="block">Query<span v-if="indexers.length" class="muted"> — {{ indexers.filter(i => i.ok).length }} indexers active<span v-if="indexers.some(i => !i.ok)"> ({{ indexers.filter(i => !i.ok).length }} failed)</span></span>
         <input type="text" v-model="query" placeholder='e.g. ubuntu "22.04" desktop' autofocus>
         <small>Quote phrases to require them in the title.</small>
       </label>
@@ -43,6 +43,10 @@
           <span class="size"><input type="number" min="0" step="any" v-model="maxValue" placeholder="any">
           <select v-model="maxUnit"><option>MB</option><option>GB</option></select></span>
         </label>
+        <label class="inline" title="Also search videos with yt-dlp; results go to the Video search tab"><input type="checkbox" v-model="withVideos"> Also search videos (yt-dlp)</label>
+        <label v-if="withVideos">Min video length (min)
+          <input type="number" min="0" step="any" v-model="ytMinMinutes" placeholder="any">
+        </label>
         <button type="submit" class="primary" :disabled="loading || !query.trim()">{{ loading ? 'Searching...' : 'Search' }}</button>
       </div>
     </form>
@@ -57,9 +61,7 @@
         <span class="muted">(total {{ total }})</span>
         <span class="spacer"></span>
         <span class="muted">{{ selected.length }} selected</span>
-        <input type="text" v-model="groupName" placeholder="Group name (optional)" class="groupname">
-        <label class="inline" title="When the download completes, rename its file to the group name (illegal characters are removed; the extension is kept)"><input type="checkbox" v-model="renameFile"> rename file</label>
-        <button class="primary" :disabled="!selected.length || creating" @click="createGroup">Create group from selection</button>
+        <button class="primary" :disabled="!selected.length || creating" @click="nameAsk = { value: '' }">Create group from selection</button>
         <span class="mobile-sort">
           <label class="inline"><input type="checkbox" :checked="allSelected" @change="toggleAll($event.target.checked)"> all</label>
           <span class="spacer"></span>
@@ -95,22 +97,6 @@
 
     <div class="panels" v-if="searched">
       <section class="card">
-        <h2>Indexers</h2>
-        <div class="scroll">
-        <table>
-          <thead><tr><th>Name</th><th>Status</th><th class="num">ms</th><th class="num">Results</th><th>Error</th></tr></thead>
-          <tbody>
-            <tr v-for="i in indexers" :key="i.name">
-              <td>{{ i.name }}</td>
-              <td><span :class="i.ok ? 'ok' : 'fail'">{{ i.ok ? 'ok' : 'failed' }}</span></td>
-              <td class="num">{{ i.ms }}</td><td class="num">{{ i.count }}</td><td>{{ i.error }}</td>
-            </tr>
-            <tr v-if="!indexers.length"><td colspan="5" class="muted">No indexers.</td></tr>
-          </tbody>
-        </table>
-        </div>
-      </section>
-      <section class="card">
         <h2>Filters</h2>
         <table>
           <thead><tr><th>Filter</th><th class="num">Removed</th></tr></thead>
@@ -122,15 +108,77 @@
         </table>
       </section>
     </div>
+    <div v-if="withVideos && (ytLoading || ytSearched)" class="muted">{{ ytLoading ? 'Searching videos…' : ytResults.length + ' video results' }} — <button type="button" class="link" @click="tab='video'">see Video search tab</button></div>
+  </main>
+
+  <main v-else-if="tab==='video'">
+    <section class="card">
+      <h2>yt-dlp</h2>
+      <div class="toolbar">
+        <span v-if="!yt" class="muted">Checking…</span>
+        <template v-else>
+          <span class="badge" :class="yt.installed ? 'OK' : 'FAILED'">{{ yt.installed ? 'installed' : 'not installed' }}</span>
+          <span v-if="yt.version">version {{ yt.version }} ({{ yt.source }})</span>
+          <span class="badge" :class="yt.ffmpegInstalled ? 'OK' : 'BACKOFF'">ffmpeg {{ yt.ffmpegInstalled ? (yt.ffmpegVersion || 'installed') : 'missing' }}</span>
+          <small v-if="!yt.installed" class="muted">It is installed automatically on the first search.</small>
+        </template>
+        <span class="spacer"></span>
+        <button :disabled="ytInstalling || (yt && yt.installing)" @click="installYt" title="Downloads the latest yt-dlp and ffmpeg into the data folder; it then takes precedence over the copy in the image or on the PATH">{{ ytInstalling ? 'Installing…' : (yt && yt.installed ? 'Reinstall latest' : 'Install') }}</button>
+      </div>
+    </section>
+    <form class="card toolbar" @submit.prevent="addYtLink">
+      <input type="text" inputmode="url" v-model="ytLink" placeholder="Paste a video link to download directly" class="linkbox">
+      <button type="submit" class="primary" :disabled="!ytLink.trim()">Download…</button>
+    </form>
+    <form class="card" @submit.prevent="searchYt">
+      <label class="block">Search videos
+        <input type="text" v-model="ytQuery" placeholder="search terms, or a video / playlist / channel URL">
+        <small>Terms search YouTube; any URL supported by yt-dlp is expanded.</small>
+      </label>
+      <div class="row">
+        <label>Min video length (minutes)
+          <input type="number" min="0" step="any" v-model="ytMinMinutes" placeholder="any">
+          <small>Remembered. Videos of unknown length are hidden when set.</small>
+        </label>
+        <button type="submit" class="primary" :disabled="ytLoading || !ytQuery.trim()">{{ ytLoading ? 'Searching...' : 'Search' }}</button>
+      </div>
+    </form>
+    <div v-if="ytError" class="error">{{ ytError }}</div>
+    <section v-if="ytSearched" class="card">
+      <strong>{{ ytResults.length }} results</strong>
+      <div class="list">
+        <div class="item" v-for="r in ytResults" :key="r.url">
+          <div class="item-title">{{ r.title }}</div>
+          <div class="item-line">
+            <span class="item-info">
+              <span v-if="r.uploader">{{ r.uploader }}</span>
+              <span v-if="r.durationSec != null">{{ fmtDuration(r.durationSec) }}</span>
+              <span v-if="r.views != null" class="muted">{{ r.views.toLocaleString() }} views</span>
+              <small class="muted">{{ r.extractor }}</small>
+            </span>
+            <span class="actions">
+              <a class="link" :href="r.url" target="_blank" rel="noopener">Open</a>
+              <button class="link" :disabled="r.queued" @click="askFormat(r.url, r.title, r)">{{ r.queued ? 'Queued' : 'Download' }}</button>
+            </span>
+          </div>
+        </div>
+        <div v-if="!ytResults.length" class="muted">No results.</div>
+      </div>
+    </section>
   </main>
 
   <main v-else-if="tab==='groups'">
     <div v-if="error && !openGroup" class="error">{{ error }}</div>
     <section class="card">
       <h2>Groups</h2>
+      <div class="toolbar" v-if="groups.length">
+        <label class="inline"><input type="checkbox" :checked="selGroups.length === groups.length" @change="selGroups = $event.target.checked ? groups.map(g => g.id) : []"> all</label>
+        <span class="muted">{{ selGroups.length }} selected</span>
+        <button class="danger" :disabled="!selGroups.length" @click="askDelete('group', selGroups)">Delete selected</button>
+      </div>
       <div class="list">
         <div class="item" v-for="g in groups" :key="g.id">
-          <div class="item-title">{{ g.name }} <small class="muted">{{ g.query }}</small></div>
+          <div class="item-title"><input type="checkbox" :value="g.id" v-model="selGroups"> {{ g.name }} <small class="muted">{{ g.query }}</small></div>
           <div class="item-line">
             <span class="item-info">
               <span class="badge" :class="g.state">{{ g.state.replace(/_/g, ' ') }}</span>
@@ -138,15 +186,8 @@
               <small class="muted">{{ fmtTime(g.createdAt) }}</small>
             </span>
             <span class="actions">
-              <template v-if="cancelling === g.id">
-                <label class="inline"><input type="checkbox" v-model="deleteData"> delete partial data</label>
-                <button class="link danger" @click="cancelGroup(g.id)">Confirm</button><button class="link" @click="cancelling = null">Back</button>
-              </template>
-              <template v-else>
-                <button class="link" @click="openDetail(g.id)">Open</button>
-                <button class="link" v-if="g.state === 'COMPLETE'" @click="removeGroup(g.id)" title="Moves the finished file to the completed folder and removes the group from this list">Remove</button>
-                <button class="link danger" v-if="g.state !== 'CANCELLED' && g.state !== 'COMPLETE'" @click="cancelling = g.id; deleteData = false">Cancel</button>
-              </template>
+              <button class="link" @click="openDetail(g.id)">Open</button>
+              <button class="link danger" @click="askDelete('group', [g.id])">Delete</button>
             </span>
           </div>
         </div>
@@ -160,12 +201,7 @@
           <strong class="modal-title">{{ openGroup.name }}</strong>
           <span class="badge" :class="openGroup.state">{{ openGroup.state.replace(/_/g, ' ') }}</span>
           <span class="spacer"></span>
-          <template v-if="cancelling === openGroup.id">
-            <label class="inline"><input type="checkbox" v-model="deleteData"> delete partial data</label>
-            <button class="danger" @click="cancelGroup(openGroup.id)">Confirm cancel</button><button @click="cancelling = null">Back</button>
-          </template>
-          <button v-else-if="openGroup.state === 'COMPLETE'" @click="removeGroup(openGroup.id)" title="Moves the finished file to the completed folder and removes the group from this list">Remove from list</button>
-          <button v-else-if="openGroup.state !== 'CANCELLED'" class="danger" @click="cancelling = openGroup.id; deleteData = false">Cancel group</button>
+          <button class="danger" @click="askDelete('group', [openGroup.id])">Delete group</button>
           <button @click="closeDetail" title="Close">&times;</button>
         </div>
         <div class="modal-body">
@@ -215,9 +251,14 @@
     <div v-if="error" class="error">{{ error }}</div>
     <section class="card">
       <h2>Downloads</h2>
+      <div class="toolbar" v-if="downloads.length || ytActive.length">
+        <label class="inline"><input type="checkbox" :checked="selDownloads.length === downloads.length + ytActive.length" @change="selDownloads = $event.target.checked ? downloads.map(d => d.hash).concat(ytActive.map(d => 'yt:' + d.id)) : []"> all</label>
+        <span class="muted">{{ selDownloads.length }} selected</span>
+        <button class="danger" :disabled="!selDownloads.length" @click="askDelete('download', selDownloads)">Delete selected</button>
+      </div>
       <div class="list">
         <div class="item" v-for="d in downloads" :key="d.hash">
-          <div class="item-title">{{ d.name }}</div>
+          <div class="item-title"><input type="checkbox" :value="d.hash" v-model="selDownloads"> {{ d.title || d.name }}</div>
           <div class="item-line">
             <span class="item-info">
               <span class="badge" :class="d.state">{{ d.state }}</span>
@@ -231,19 +272,28 @@
               <small class="muted">{{ d.groupName }}</small>
             </span>
             <span class="actions">
-              <template v-if="cancellingDl === d.hash">
-                <label class="inline"><input type="checkbox" v-model="dlDeleteData"> delete partial data</label>
-                <button class="link danger" @click="cancelDownload(d.hash)">Confirm</button><button class="link" @click="cancellingDl = null">Back</button>
-              </template>
-              <template v-else>
-                <button v-if="d.priority === 'THROTTLED'" class="link" @click="prioritize(d)">Make priority</button>
-                <button class="link danger" @click="cancellingDl = d.hash; dlDeleteData = false">{{ d.state === 'COMPLETE' ? 'Remove' : 'Cancel' }}</button>
-                <button class="link" @click="showDetail('download', d.hash)">Open</button>
-              </template>
+              <button v-if="d.priority === 'THROTTLED'" class="link" @click="prioritize(d)">Make priority</button>
+              <button class="link danger" @click="askDelete('download', [d.hash])">Delete</button>
+              <button class="link" @click="showDetail('download', d.hash)">Open</button>
             </span>
           </div>
         </div>
-        <div v-if="!downloads.length" class="muted">No downloads. Downloads start automatically when a group has a ready candidate.</div>
+        <div class="item" v-for="d in ytActive" :key="'yt'+d.id">
+          <div class="item-title"><input type="checkbox" :value="'yt:'+d.id" v-model="selDownloads"> {{ d.title }}</div>
+          <div class="item-line">
+            <span class="item-info">
+              <span class="badge" :class="d.state">{{ d.state }}</span>
+              <span class="badge">video</span>
+              <progress v-if="d.state === 'RUNNING'" :value="d.percent" max="100" class="mini"></progress>
+              <span v-if="d.state === 'RUNNING'">{{ d.percent }}%</span>
+              <span v-if="d.state === 'RUNNING'">{{ fmtSpeed(d.speedBps) }}</span>
+              <span v-if="d.etaSec != null && d.state === 'RUNNING'" class="muted">ETA {{ fmtEta(d.etaSec) }}</span>
+              <span v-if="d.error" class="fail">{{ d.error }}</span>
+            </span>
+            <span class="actions"><button class="link danger" @click="askDelete('download', ['yt:'+d.id])">Delete</button></span>
+          </div>
+        </div>
+        <div v-if="!downloads.length && !ytActive.length" class="muted">No downloads. Downloads start automatically when a group has a ready candidate.</div>
       </div>
       <small class="muted">Each group races two downloads: the faster has priority, the other is throttled. Cancelling one drops its candidate and the next best takes its place.</small>
     </section>
@@ -253,9 +303,13 @@
     <div v-if="error" class="error">{{ error }}</div>
     <section class="card">
       <h2>Finished</h2>
+      <div class="toolbar"><span class="spacer"></span><button @click="clearYt" title="Remove finished, failed and cancelled video entries from the list (files stay on disk)">Clear finished</button></div>
       <div class="list">
         <div class="item" v-for="f in finished" :key="f.hash">
-          <div class="item-title">{{ f.name }}</div>
+          <div class="item-title">
+            <input v-if="ren && ren.key === 't'+f.hash" class="linkbox" type="text" v-model="ren.value" @keyup.enter="doRename" @keyup.esc="ren = null" @blur="doRename" autofocus>
+            <span v-else>{{ f.name }}</span>
+          </div>
           <div class="item-line">
             <span class="item-info">
               <span>{{ fmtSize(f.sizeBytes) }}</span>
@@ -263,93 +317,212 @@
               <small class="muted">{{ f.groupName }}</small>
               <small class="muted">{{ f.path }}</small>
             </span>
-            <span class="actions"><button class="link" @click="showDetail('finished', f.hash)">Open</button></span>
+            <span class="actions"><button class="link" @click="startRename('t'+f.hash, f.name)">Rename</button><button class="link" @click="showDetail('finished', f.hash)">Open</button></span>
           </div>
         </div>
-        <div v-if="!finished.length" class="muted">No finished downloads yet.</div>
-      </div>
-    </section>
-  </main>
-
-  <main v-else-if="tab==='trackers'">
-    <div v-if="error" class="error">{{ error }}</div>
-    <section class="card">
-      <h2>Trackers</h2>
-      <div class="toolbar">
-        <button :disabled="rechecking" @click="recheckTrackers">{{ rechecking ? 'Rechecking…' : 'Recheck all trackers' }}</button>
-        <span v-if="recheckMsg" class="muted">{{ recheckMsg }}</span>
-      </div>
-      <div class="list">
-        <div class="item" v-for="t in trackers" :key="t.url">
-          <div class="item-title">{{ t.dht ? 'DHT (mainline)' : t.url }}</div>
+        <div class="item" v-for="d in ytDone" :key="'yt'+d.id">
+          <div class="item-title">
+            <input v-if="ren && ren.key === 'y'+d.id" class="linkbox" type="text" v-model="ren.value" @keyup.enter="doRename" @keyup.esc="ren = null" @blur="doRename" autofocus>
+            <span v-else>{{ baseName(d.file) }}</span>
+          </div>
           <div class="item-line">
             <span class="item-info">
-              <span class="badge" :class="t.state">{{ t.state }}</span>
-              <span>{{ t.hashes }} hashes</span>
-              <span class="muted">{{ t.polling ? 'polling' : 'not polling' }}</span>
-              <span v-if="t.failures" class="muted">{{ t.failures }} failures</span>
-              <span v-if="t.state === 'BACKOFF'" class="muted">next {{ fmtTime(t.nextAttemptAt) }}</span>
-              <small v-if="t.lastError" class="fail">{{ t.lastError }}</small>
+              <span class="badge">video</span>
+              <small class="muted">{{ d.title }}</small>
             </span>
-            <span class="actions">
-              <button v-if="t.state === 'DISABLED'" class="link" @click="enableTracker(t.url)">Enable</button>
-              <button class="link" @click="showDetail('tracker', t.url)">Open</button>
-            </span>
+            <span class="actions"><button class="link" @click="startRename('y'+d.id, baseName(d.file))">Rename</button></span>
           </div>
         </div>
-        <div v-if="!trackers.length" class="muted">No trackers yet. They appear when a group watches hashes that list them.</div>
+        <div v-if="!finished.length && !ytDone.length" class="muted">No finished downloads yet.</div>
       </div>
-      <small class="muted">Unresponsive trackers are backed off progressively and disabled after repeated failures; a tracker with no hashes left stops polling.
-        The DHT is polled only for hashes whose trackers are dead or that have too few peers.</small>
     </section>
   </main>
 
   <main v-else-if="tab==='settings'">
-    <div v-if="error" class="error">{{ error }}</div>
-    <div v-if="saved" class="ok">Saved.</div>
-    <section class="card" v-if="conn">
-      <h2>Connections now</h2>
-      <span>{{ conn.inUse }} in use of {{ conn.limit }}</span>
-      <small class="muted"> ({{ conn.adaptive ? 'adaptive between ' + conn.min + ' and ' + conn.max + ', recent failure rate ' + Math.round(conn.failureRate * 100) + '%' : 'fixed' }})</small>
-    </section>
-    <form @submit.prevent="saveSettings">
-      <section class="card" v-for="g in settingGroups" :key="g.title">
-        <h2>{{ g.title }}</h2>
-        <div class="row">
-          <label v-for="f in g.fields" :key="f.key" :class="{inline: f.type === 'bool'}">{{ f.label }}
-            <input v-if="f.type === 'bool'" type="checkbox" v-model="form[f.key]">
-            <input v-else type="number" step="any" v-model="form[f.key]">
-          </label>
+    <div class="subtabs">
+      <button v-for="s in subtabs" :key="s.id" :class="{active: sub===s.id}" @click="sub=s.id">{{ s.label }}</button>
+    </div>
+    <template v-if="sub==='settings'">
+      <div v-if="error" class="error">{{ error }}</div>
+      <div v-if="saved" class="ok">Saved.</div>
+      <section class="card" v-if="conn">
+        <h2>Connections now</h2>
+        <span>{{ conn.inUse }} in use of {{ conn.limit }}</span>
+        <small class="muted"> ({{ conn.adaptive ? 'adaptive between ' + conn.min + ' and ' + conn.max + ', recent failure rate ' + Math.round(conn.failureRate * 100) + '%' : 'fixed' }})</small>
+      </section>
+      <form @submit.prevent="saveSettings">
+        <section class="card save-bar">
+          <small class="muted">Changes apply immediately and are kept across restarts.</small>
+          <span class="spacer"></span>
+          <button type="submit" class="primary" :disabled="saving || !dirty()">{{ saving ? 'Saving...' : 'Save settings' }}</button>
+        </section>
+        <section class="card" v-for="g in settingGroups" :key="g.title">
+          <h2>{{ g.title }}</h2>
+          <div class="row">
+            <label v-for="f in g.fields" :key="f.key" :class="{inline: f.type === 'bool'}">{{ f.label }}
+              <input v-if="f.type === 'bool'" type="checkbox" v-model="form[f.key]">
+              <input v-else type="number" step="any" v-model="form[f.key]">
+            </label>
+          </div>
+        </section>
+        <section class="card save-bar">
+          <small class="muted">Changes apply immediately and are kept across restarts.</small>
+          <span class="spacer"></span>
+          <button type="submit" class="primary" :disabled="saving || !dirty()">{{ saving ? 'Saving...' : 'Save settings' }}</button>
+        </section>
+      </form>
+      <section class="card">
+        <h2>Jackett indexers</h2>
+        <p class="muted">Adds every public indexer that Jackett knows but has not configured yet. This also runs automatically at startup.</p>
+        <button :disabled="reloading" @click="reloadIndexers">{{ reloading ? 'Reloading…' : 'Reload Jackett indexers' }}</button>
+        <p v-if="reloadMsg" class="muted">{{ reloadMsg }}</p>
+      </section>
+      <section class="card">
+        <h2>Trackers</h2>
+        <p class="muted">Clears failures and backoff on every tracker (including disabled ones and the DHT), re-enables them and polls all their hashes again as soon as possible.</p>
+        <button :disabled="rechecking" @click="recheckTrackers">{{ rechecking ? 'Rechecking…' : 'Recheck all trackers' }}</button>
+        <p v-if="recheckMsg" class="muted">{{ recheckMsg }}</p>
+      </section>
+      <section class="card">
+        <h2>Shutdown</h2>
+        <template v-if="stopped"><span class="fail">Application stopped. You can close this page.</span></template>
+        <template v-else-if="!confirmingShutdown"><button class="danger" @click="confirmingShutdown = true; shutdownText = ''">Shutdown</button></template>
+        <form v-else @submit.prevent="shutdown" class="row">
+          <label>Type "shutdown" to confirm <input type="text" v-model="shutdownText" autofocus></label>
+          <button type="submit" class="danger" :disabled="shutdownText.trim().toLowerCase() !== 'shutdown'">Confirm shutdown</button>
+          <button type="button" @click="confirmingShutdown = false">Back</button>
+        </form>
+      </section>
+    </template>
+    <template v-else-if="sub==='trackers'">
+      <div v-if="error" class="error">{{ error }}</div>
+      <section class="card">
+        <h2>Trackers</h2>
+        <div class="toolbar">
+          <button :disabled="rechecking" @click="recheckTrackers">{{ rechecking ? 'Rechecking…' : 'Recheck all trackers' }}</button>
+          <button :disabled="clearing" @click="clearTrackers" title="Forget trackers that no watched hash lists any more, with their failure history">{{ clearing ? 'Clearing…' : 'Clear unused' }}</button>
+          <span v-if="recheckMsg" class="muted">{{ recheckMsg }}</span>
+        </div>
+        <div class="list">
+          <div class="item" v-for="t in trackers" :key="t.url">
+            <div class="item-title">{{ t.dht ? 'DHT (mainline)' : t.url }}</div>
+            <div class="item-line">
+              <span class="item-info">
+                <span class="badge" :class="t.state">{{ t.state }}</span>
+                <span>{{ t.hashes }} hashes</span>
+                <span class="muted">{{ t.polling ? 'polling' : 'not polling' }}</span>
+                <span v-if="t.failures" class="muted">{{ t.failures }} failures</span>
+                <span v-if="t.state === 'BACKOFF'" class="muted">next {{ fmtTime(t.nextAttemptAt) }}</span>
+                <small v-if="t.lastError" class="fail">{{ t.lastError }}</small>
+              </span>
+              <span class="actions">
+                <button v-if="t.state === 'DISABLED'" class="link" @click="enableTracker(t.url)">Enable</button>
+                <button class="link" @click="showDetail('tracker', t.url)">Open</button>
+              </span>
+            </div>
+          </div>
+          <div v-if="!trackers.length" class="muted">No trackers yet. They come from the announce lists of the torrents your groups watch, plus the DHT.</div>
+        </div>
+        <small class="muted">Unresponsive trackers are backed off progressively and disabled after repeated failures; a tracker with no hashes left stops polling.
+          The DHT is polled only for hashes whose trackers are dead or that have too few peers.</small>
+      </section>
+    </template>
+    <template v-else-if="sub==='cleanup'">
+      <div v-if="error" class="error">{{ error }}</div>
+      <section class="card">
+        <h2>Cleanup</h2>
+        <p class="muted">Partial data that no download uses any more: torrent data folders left by cancelled or deleted downloads, and yt-dlp temporary files.</p>
+        <div class="toolbar">
+          <button :disabled="cleanBusy" @click="loadCleanup">{{ cleanBusy ? 'Scanning…' : 'Rescan' }}</button>
+          <label class="inline" v-if="clean.items.length"><input type="checkbox" :checked="cleanSel.length === clean.items.length" @change="cleanSel = $event.target.checked ? clean.items.map(i => i.path) : []"> all</label>
+          <span class="muted">{{ clean.items.length }} leftover{{ clean.items.length === 1 ? '' : 's' }}, {{ fmtSize(clean.totalBytes) }}</span>
+          <span class="spacer"></span>
+          <button class="danger" :disabled="!cleanSel.length || cleanBusy" @click="doCleanup">Delete selected ({{ cleanSel.length }})</button>
+        </div>
+        <div v-if="clean.videoBusy" class="muted">yt-dlp temporary files are not listed while a video download is running.</div>
+        <div class="list">
+          <div class="item" v-for="i in clean.items" :key="i.path">
+            <div class="item-title"><input type="checkbox" :value="i.path" v-model="cleanSel"> {{ baseName(i.path) }}</div>
+            <div class="item-line"><span class="item-info"><span class="badge">{{ i.kind }}</span><span>{{ fmtSize(i.sizeBytes) }}</span><small class="muted">{{ i.path }}</small></span></div>
+          </div>
+          <div v-if="!clean.items.length" class="muted">Nothing to clean up.</div>
         </div>
       </section>
-      <button type="submit" class="primary" :disabled="saving || !dirty()">{{ saving ? 'Saving...' : 'Save settings' }}</button>
-      <small class="muted"> Changes apply immediately and are kept across restarts.</small>
-    </form>
-    <section class="card">
-      <h2>Jackett indexers</h2>
-      <p class="muted">Adds every public indexer that Jackett knows but has not configured yet. This also runs automatically at startup.</p>
-      <button :disabled="reloading" @click="reloadIndexers">{{ reloading ? 'Reloading…' : 'Reload Jackett indexers' }}</button>
-      <p v-if="reloadMsg" class="muted">{{ reloadMsg }}</p>
-    </section>
-    <section class="card">
-      <h2>Trackers</h2>
-      <p class="muted">Clears failures and backoff on every tracker (including disabled ones and the DHT), re-enables them and polls all their hashes again as soon as possible.</p>
-      <button :disabled="rechecking" @click="recheckTrackers">{{ rechecking ? 'Rechecking…' : 'Recheck all trackers' }}</button>
-      <p v-if="recheckMsg" class="muted">{{ recheckMsg }}</p>
-    </section>
-    <section class="card">
-      <h2>Shutdown</h2>
-      <template v-if="stopped"><span class="fail">Application stopped. You can close this page.</span></template>
-      <template v-else-if="!confirmingShutdown"><button class="danger" @click="confirmingShutdown = true; shutdownText = ''">Shutdown</button></template>
-      <form v-else @submit.prevent="shutdown" class="row">
-        <label>Type "shutdown" to confirm <input type="text" v-model="shutdownText" autofocus></label>
-        <button type="submit" class="danger" :disabled="shutdownText.trim().toLowerCase() !== 'shutdown'">Confirm shutdown</button>
-        <button type="button" @click="confirmingShutdown = false">Back</button>
-      </form>
-    </section>
+    </template>
+    <template v-else-if="sub==='indexers'">
+      <div v-if="error" class="error">{{ error }}</div>
+        <section class="card">
+          <h2>Indexers</h2>
+          <small class="muted">Status from the last search.</small>
+          <div class="scroll">
+          <table>
+            <thead><tr><th>Name</th><th>Status</th><th class="num">ms</th><th class="num">Results</th><th>Error</th></tr></thead>
+            <tbody>
+              <tr v-for="i in indexers" :key="i.name">
+                <td>{{ i.name }}</td>
+                <td><span :class="i.ok ? 'ok' : 'fail'">{{ i.ok ? 'ok' : 'failed' }}</span></td>
+                <td class="num">{{ i.ms }}</td><td class="num">{{ i.count }}</td><td>{{ i.error }}</td>
+              </tr>
+              <tr v-if="!indexers.length"><td colspan="5" class="muted">No indexers. Run a search first.</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </section>
+    </template>
   </main>
 
   <main v-else><p class="muted">Not available.</p></main>
+
+  <div v-if="nameAsk" class="modal-backdrop" @click.self="nameAsk = null">
+    <div class="modal" style="max-width:30rem">
+      <div class="modal-head"><strong class="modal-title">Name the download</strong><span class="spacer"></span><button @click="nameAsk = null" title="Close">&times;</button></div>
+      <form class="modal-body" @submit.prevent="createGroup">
+        <label class="block">File name (without extension)
+          <input type="text" v-model="nameAsk.value" placeholder="leave empty to keep the original name" autofocus>
+          <small>Illegal characters are removed; the extension is kept.</small>
+        </label>
+        <div class="actions" style="margin-top:1rem">
+          <button type="submit" class="primary" :disabled="creating">{{ creating ? 'Creating…' : 'Download' }}</button>
+          <button type="button" @click="nameAsk = null">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div v-if="fmtAsk" class="modal-backdrop" @click.self="fmtAsk = null">
+    <div class="modal" style="max-width:36rem">
+      <div class="modal-head"><strong class="modal-title">Choose a format</strong><span class="spacer"></span><button @click="fmtAsk = null" title="Close">&times;</button></div>
+      <div class="modal-body">
+        <div class="item-title">{{ fmtAsk.title || fmtAsk.url }}</div>
+        <label class="block" style="margin:.5rem 0 1rem">File name (without extension)
+          <input type="text" v-model="fmtAsk.name" placeholder="leave empty to keep the original name">
+        </label>
+        <div v-if="fmtAsk.loading" class="muted">Reading the available formats…</div>
+        <div v-if="fmtAsk.error" class="error">{{ fmtAsk.error }}</div>
+        <div v-if="!fmtAsk.loading" class="list">
+          <label class="item inline"><input type="radio" value="" v-model="fmtAsk.choice"> Best available (default)</label>
+          <label class="item inline" v-for="f in fmtAsk.formats" :key="f.id"><input type="radio" :value="f.id" v-model="fmtAsk.choice"> {{ fmtLabel(f) }} <small class="muted">[{{ f.id }}]</small></label>
+        </div>
+        <div class="actions" style="margin-top:1rem">
+          <button class="primary" :disabled="fmtAsk.loading || fmtAsk.busy" @click="confirmFormat">{{ fmtAsk.busy ? 'Starting…' : 'Download' }}</button>
+          <button @click="fmtAsk = null">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div v-if="delAsk" class="modal-backdrop" @click.self="delAsk = null">
+    <div class="modal" style="max-width:28rem">
+      <div class="modal-head"><strong class="modal-title">Delete {{ delAsk.ids.length }} {{ delAsk.kind }}{{ delAsk.ids.length === 1 ? '' : 's' }}?</strong></div>
+      <p class="muted">Running downloads are stopped. Finished files of complete items are never deleted.</p>
+      <label class="inline"><input type="checkbox" v-model="delAsk.deleteData"> also delete the downloaded content</label>
+      <div class="actions" style="margin-top:1rem">
+        <button class="danger" :disabled="delBusy" @click="doDelete">{{ delBusy ? 'Deleting…' : 'Delete' }}</button>
+        <button @click="delAsk = null">Back</button>
+      </div>
+    </div>
+  </div>
+
 
   <div v-if="detailItem" class="modal-backdrop top" @click.self="detail = null">
     <div class="modal">

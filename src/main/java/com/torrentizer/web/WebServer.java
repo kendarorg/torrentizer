@@ -31,6 +31,15 @@ public class WebServer implements AutoCloseable {
     private final EventBus events;
     private volatile JackettEngine jackett; // set after construction; null if Jackett is not wired
 
+    private volatile com.torrentizer.ytdlp.YtDlp ytdlp;
+    private volatile com.torrentizer.ytdlp.YtDlpDownloads ytdlpDownloads;
+    private com.torrentizer.cleanup.Cleanup cleanup() { return new com.torrentizer.cleanup.Cleanup(groups, ytdlpDownloads); }
+
+    public void setYtDlp(com.torrentizer.ytdlp.YtDlp ytdlp, com.torrentizer.ytdlp.YtDlpDownloads downloads) {
+        this.ytdlp = ytdlp;
+        this.ytdlpDownloads = downloads;
+    }
+
     public void setJackett(JackettEngine jackett) {
         this.jackett = jackett;
     }
@@ -84,6 +93,7 @@ public class WebServer implements AutoCloseable {
     }
 
     private void api(HttpExchange x, String method, String path) throws Exception {
+        if (path.startsWith("/api/ytdlp")) { ytdlpApi(x, method, path); return; }
         if (path.startsWith("/api/downloads/")) { downloadsApi(x, method, path); return; }
         if (path.equals("/api/groups") || path.startsWith("/api/groups/")) { groupsApi(x, method, path); return; }
         switch (path) {
@@ -106,11 +116,31 @@ public class WebServer implements AutoCloseable {
             }
             case "/api/downloads" -> json(x, 200, groups.downloadViews());
             case "/api/finished" -> json(x, 200, groups.finishedDownloads());
+            case "/api/finished/rename" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                JsonNode b = body(x);
+                json(x, 200, groups.renameFinished(b.path("hash").asText(""), b.path("name").asText("")));
+            }
+            case "/api/cleanup" -> json(x, 200, cleanup().scan());
+            case "/api/cleanup/delete" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                List<String> paths = new ArrayList<>();
+                for (JsonNode n : body(x).path("paths")) paths.add(n.asText());
+                Map<String, String> failed = cleanup().delete(paths);
+                Map<String, Object> r = new java.util.LinkedHashMap<>(cleanup().scan());
+                r.put("failed", failed);
+                json(x, 200, r);
+            }
             case "/api/trackers" -> json(x, 200, groups.trackers());
             case "/api/trackers/enable" -> {
                 if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
                 groups.enableTracker(body(x).path("url").asText(""));
                 json(x, 200, groups.trackers());
+            }
+            case "/api/trackers/clear" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                int n = groups.clearUnusedTrackers();
+                json(x, 200, Map.of("cleared", n, "trackers", groups.trackers()));
             }
             case "/api/trackers/recheck" -> {
                 if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
@@ -148,6 +178,12 @@ public class WebServer implements AutoCloseable {
         return b;
     }
 
+    private static List<String> strings(JsonNode n) {
+        List<String> out = new ArrayList<>();
+        for (JsonNode s : n) if (!s.asText("").isBlank()) out.add(s.asText());
+        return out;
+    }
+
     private static List<SearchResult> results(JsonNode n) throws IOException {
         List<SearchResult> out = new ArrayList<>();
         for (JsonNode r : n) {
@@ -160,13 +196,77 @@ public class WebServer implements AutoCloseable {
         return out;
     }
 
-    /** POST /api/downloads/{hash}/cancel with {"deleteData": bool}: stops the download, drops its candidate and starts the next best. */
+    /**
+     * POST /api/downloads/{hash}/cancel with {"deleteData": bool}: stops the download, drops its candidate and starts the next best.
+     * POST /api/downloads/delete with {"hashes": [...], "deleteData": bool}: the same for several downloads.
+     */
     private void downloadsApi(HttpExchange x, String method, String path) throws Exception {
         String[] p = path.substring("/api/downloads/".length()).split("/");
-        if (p.length == 2 && p[1].equals("cancel") && method.equals("POST")) {
+        if (p.length == 1 && p[0].equals("delete") && method.equals("POST")) {
+            JsonNode b = body(x);
+            var failed = groups.cancelDownloads(strings(b.path("hashes")), b.path("deleteData").asBoolean(false));
+            json(x, 200, Map.of("failed", failed, "downloads", groups.downloadViews()));
+        } else if (p.length == 2 && p[1].equals("cancel") && method.equals("POST")) {
             groups.cancelDownload(p[0], body(x).path("deleteData").asBoolean(false));
             json(x, 200, groups.downloadViews());
         } else json(x, 404, Map.of("error", "not found"));
+    }
+
+    /**
+     * GET /api/ytdlp (status), POST /api/ytdlp/install (install or reinstall the latest portable copy), POST /api/ytdlp/search {query, limit},
+     * GET|POST /api/ytdlp/downloads {url, title}, POST /api/ytdlp/downloads/{id}/cancel, POST /api/ytdlp/downloads/clear.
+     */
+    private void ytdlpApi(HttpExchange x, String method, String path) throws Exception {
+        var yt = ytdlp;
+        var dl = ytdlpDownloads;
+        if (yt == null || dl == null) throw new IllegalStateException("yt-dlp is not configured");
+        String sub = path.substring("/api/ytdlp".length());
+        boolean post = method.equals("POST");
+        switch (sub) {
+            case "", "/" -> json(x, 200, yt.status());
+            case "/install" -> {
+                if (!post) { json(x, 405, Map.of("error", "use POST")); return; }
+                yt.install();
+                json(x, 200, yt.status());
+            }
+            case "/search" -> {
+                if (!post) { json(x, 405, Map.of("error", "use POST")); return; }
+                JsonNode b = body(x);
+                json(x, 200, yt.search(b.path("query").asText(""), b.path("limit").asInt(20), Math.max(0, b.path("minDurationSec").asLong(0))));
+            }
+            case "/formats" -> {
+                if (!post) { json(x, 405, Map.of("error", "use POST")); return; }
+                json(x, 200, yt.formats(body(x).path("url").asText("")));
+            }
+            case "/downloads" -> {
+                if (post) {
+                    JsonNode b = body(x);
+                    json(x, 201, dl.add(b.path("url").asText(""), b.path("title").asText(null), b.path("format").asText(null), b.path("name").asText(null)).view());
+                } else json(x, 200, Map.of("downloads", dl.list(), "dir", dl.outDir().toString()));
+            }
+            case "/downloads/delete" -> {
+                if (!post) { json(x, 405, Map.of("error", "use POST")); return; }
+                JsonNode b = body(x);
+                List<String> ids = new ArrayList<>();
+                for (JsonNode i : b.path("ids")) ids.add(i.asText());
+                Map<String, String> failed = dl.delete(ids, b.path("deleteData").asBoolean(false));
+                json(x, 200, Map.of("downloads", dl.list(), "dir", dl.outDir().toString(), "failed", failed));
+            }
+            case "/downloads/clear" -> {
+                if (!post) { json(x, 405, Map.of("error", "use POST")); return; }
+                dl.clearFinished();
+                json(x, 200, Map.of("downloads", dl.list(), "dir", dl.outDir().toString()));
+            }
+            default -> {
+                String[] p = sub.split("/");
+                if (post && p.length == 4 && p[1].equals("downloads") && p[3].equals("rename")) {
+                    json(x, 200, dl.rename(p[2], body(x).path("name").asText("")).view());
+                } else if (post && p.length == 4 && p[1].equals("downloads") && p[3].equals("cancel")) {
+                    dl.cancel(p[2]);
+                    json(x, 200, Map.of("downloads", dl.list(), "dir", dl.outDir().toString()));
+                } else json(x, 404, Map.of("error", "not found"));
+            }
+        }
     }
 
     /** /api/groups, /api/groups/{id}, .../cancel, .../candidates, .../candidates/{hash}/drop|promote */
@@ -187,7 +287,11 @@ public class WebServer implements AutoCloseable {
             return;
         }
         String id = p[1];
-        if (p.length == 2) {
+        if (p.length == 2 && id.equals("delete") && method.equals("POST")) {
+            JsonNode b = body(x);
+            var failed = groups.delete(strings(b.path("ids")), b.path("deleteData").asBoolean(false));
+            json(x, 200, Map.of("failed", failed, "groups", groups.list()));
+        } else if (p.length == 2) {
             if (!method.equals("GET")) { json(x, 405, Map.of("error", "method not allowed")); return; }
             json(x, 200, groups.detail(id));
         } else if (p.length == 3 && p[2].equals("cancel") && method.equals("POST")) {

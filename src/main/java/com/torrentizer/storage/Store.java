@@ -125,6 +125,15 @@ public final class Store {
         });
     }
 
+    public CompletableFuture<Void> renameFinished(String hash, String name, String path) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("UPDATE finished_downloads SET name=?, path=? WHERE hash=?")) {
+                ps.setString(1, name); ps.setString(2, path); ps.setString(3, hash);
+                ps.executeUpdate();
+            }
+        });
+    }
+
     public CompletableFuture<Void> setFinishedPath(String hash, String path) {
         return db.write(c -> {
             try (PreparedStatement ps = c.prepareStatement("UPDATE finished_downloads SET path=? WHERE hash=?")) {
@@ -208,6 +217,15 @@ public final class Store {
             try (PreparedStatement ps = c.prepareStatement("INSERT OR REPLACE INTO tracker_health(url,state,failures,next_attempt_at,last_ok_at,last_error) VALUES(?,?,?,?,?,?)")) {
                 ps.setString(1, url); ps.setString(2, s.state().name()); ps.setInt(3, s.failures()); ps.setLong(4, s.nextAttemptAt());
                 ps.setLong(5, s.lastOkAt()); ps.setString(6, s.lastError());
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    public CompletableFuture<Void> deleteTrackerHealth(String url) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM tracker_health WHERE url=?")) {
+                ps.setString(1, url);
                 ps.executeUpdate();
             }
         });

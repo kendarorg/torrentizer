@@ -5,13 +5,15 @@ createApp({
     return {
       tabs: [
         { id: 'search', label: 'Search', icon: 'M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z' },
+        { id: 'video', label: 'Video search', icon: 'M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z' },
         { id: 'groups', label: 'Groups', icon: 'M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z' },
         { id: 'downloads', label: 'Downloads', icon: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z' },
         { id: 'finished', label: 'Finished', icon: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z' },
-        { id: 'trackers', label: 'Trackers', icon: 'M12 5c-3.87 0-7 3.13-7 7h2c0-2.76 2.24-5 5-5s5 2.24 5 5h2c0-3.87-3.13-7-7-7zm1 9.29c.88-.39 1.5-1.26 1.5-2.29 0-1.38-1.12-2.5-2.5-2.5S9.5 10.62 9.5 12c0 1.02.62 1.9 1.5 2.29v3.3L7.59 21 9 22.41l3-3 3 3L16.41 21 13 17.59v-3.3zM12 1C5.93 1 1 5.93 1 12h2c0-4.97 4.03-9 9-9s9 4.03 9 9h2c0-6.07-4.93-11-11-11z' },
         { id: 'settings', label: 'Settings', icon: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z' },
       ],
       tab: 'search',
+      sub: 'settings', clean: { items: [], totalBytes: 0, videoBusy: false }, cleanSel: [], cleanBusy: false,
+      subtabs: [{ id: 'settings', label: 'Settings' }, { id: 'trackers', label: 'Trackers' }, { id: 'indexers', label: 'Indexers' }, { id: 'cleanup', label: 'Cleanup' }],
       query: '',
       fileTypes: [], selectedTypes: [],
       minValue: '', minUnit: 'MB', maxValue: '', maxUnit: 'GB',
@@ -22,11 +24,12 @@ createApp({
       reloading: false, reloadMsg: null,
       rechecking: false, recheckMsg: null,
       filtered: { quoted: 0, fileType: 0, size: 0 },
-      selected: [], groupName: '', renameFile: true, creating: false,
-      downloads: [], cancellingDl: null, dlDeleteData: false,
-      finished: [],
+      selected: [], groupName: '', renameFile: true, creating: false, nameAsk: null,
+      downloads: [], selDownloads: [], selGroups: [], delAsk: null, delBusy: false, clearing: false,
+      finished: [], ren: null,
       groups: [], openGroup: null, cancelling: null, deleteData: false, live: false,
       trackers: [],
+      yt: null, ytInstalling: false, ytQuery: '', ytLoading: false, ytResults: [], ytSearched: false, ytError: null, ytDownloads: [], ytDir: '', ytMinMinutes: '', ytLink: '', ytAdding: false, fmtAsk: null, withVideos: false,
       detail: null,
       settings: {}, form: {}, conn: null, saving: false, saved: false,
       settingGroups: [
@@ -71,6 +74,8 @@ createApp({
     };
   },
   computed: {
+    ytActive() { return this.ytDownloads.filter(d => d.state !== 'DONE'); },
+    ytDone() { return this.ytDownloads.filter(d => d.state === 'DONE'); },
     /** The item shown in the details dialog, looked up live so it follows updates. */
     detailItem() {
       const d = this.detail;
@@ -99,6 +104,7 @@ createApp({
   },
   async mounted() {
     this.restoreSearch();
+    try { this.ytMinMinutes = JSON.parse(localStorage.getItem('torrentizer.ytMinMinutes') || '""'); } catch (_) { /* ignore */ }
     try {
       this.fileTypes = await this.api('/api/filetypes');
     } catch (e) { this.error = 'Could not load file types: ' + e.message; }
@@ -115,22 +121,26 @@ createApp({
     });
     window.addEventListener('keydown', e => {
       if (e.key !== 'Escape') return;
-      if (this.detail) this.detail = null;
+      if (this.fmtAsk) this.fmtAsk = null;
+      else if (this.nameAsk) this.nameAsk = null;
+      else if (this.detail) this.detail = null;
       else if (this.openGroup) this.closeDetail();
     });
   },
   watch: {
+    ytMinMinutes(v) { try { localStorage.setItem('torrentizer.ytMinMinutes', JSON.stringify(v)); } catch (_) { /* storage unavailable */ } },
     sortKey() { this.saveSearch(); }, sortDir() { this.saveSearch(); },
     query() { this.saveSearch(); }, selectedTypes: { handler() { this.saveSearch(); }, deep: true },
     minValue() { this.saveSearch(); }, minUnit() { this.saveSearch(); },
     maxValue() { this.saveSearch(); }, maxUnit() { this.saveSearch(); },
+    sub(s) { this.error = null; if (s === 'trackers') this.loadTrackers(); if (s === 'cleanup') this.loadCleanup(); },
     tab(t) {
       this.error = null; this.saved = false; this.detail = null;
       if (t === 'groups') this.refresh();
-      if (t === 'downloads') this.loadDownloads();
-      if (t === 'finished') this.loadFinished();
-      if (t === 'trackers') this.loadTrackers();
-      if (t === 'settings') this.loadSettings();
+      if (t === 'downloads') { this.loadDownloads(); this.loadYtDownloads(); }
+      if (t === 'finished') { this.loadFinished(); this.loadYtDownloads(); }
+      if (t === 'video') this.loadYt();
+      if (t === 'settings') { this.loadSettings(); if (this.sub === 'trackers') this.loadTrackers(); if (this.sub === 'cleanup') this.loadCleanup(); }
     },
   },
   methods: {
@@ -142,7 +152,79 @@ createApp({
       es.addEventListener('tracker', ev => this.onTracker(JSON.parse(ev.data)));
       es.addEventListener('connections', ev => { this.conn = JSON.parse(ev.data); });
       es.addEventListener('settings', ev => { if (!this.dirty()) this.applySettings(JSON.parse(ev.data)); });
+      es.addEventListener('ytdlp', ev => this.onYtDownload(JSON.parse(ev.data)));
       es.addEventListener('download', ev => this.onDownload(JSON.parse(ev.data)));
+    },
+    async loadYt() {
+      try { this.yt = await this.api('/api/ytdlp'); } catch (e) { this.ytError = e.message; }
+    },
+    async installYt() {
+      this.ytInstalling = true; this.ytError = null;
+      try { this.yt = await this.api('/api/ytdlp/install', {}); }
+      catch (e) { this.ytError = 'Install failed: ' + e.message; this.loadYt(); }
+      finally { this.ytInstalling = false; }
+    },
+    async searchYt() {
+      this.ytLoading = true; this.ytError = null;
+      try {
+        this.ytResults = await this.api('/api/ytdlp/search', { query: this.ytQuery.trim(), limit: 25, minDurationSec: Math.round(60 * (parseFloat(this.ytMinMinutes) || 0)) });
+        this.ytSearched = true;
+        this.loadYt();
+      } catch (e) { this.ytError = 'Search failed: ' + e.message; }
+      finally { this.ytLoading = false; }
+    },
+    /** Opens the format picker for a link; the formats are read from the video itself. */
+    async askFormat(url, title, result) {
+      this.ytError = null;
+      this.fmtAsk = { url, title, result, name: '', loading: true, formats: [], choice: '', error: null, busy: false };
+      try {
+        const fs = await this.api('/api/ytdlp/formats', { url });
+        if (!this.fmtAsk || this.fmtAsk.url !== url) return;
+        this.fmtAsk.formats = fs;
+      } catch (e) { if (this.fmtAsk) this.fmtAsk.error = 'Could not read the formats: ' + e.message; }
+      finally { if (this.fmtAsk) this.fmtAsk.loading = false; }
+    },
+    /** yt-dlp selector for a chosen format: video-only formats get the best audio merged in. */
+    formatSelector(f) { return f.kind === 'video' ? f.id + '+bestaudio/' + f.id : f.id; },
+    fmtLabel(f) {
+      const parts = [f.resolution || '', f.fps ? Math.round(f.fps) + 'fps' : '', f.ext, f.kind === 'audio' ? '' : f.vcodec, f.kind === 'video' ? 'no audio (best audio added)' : '',
+        f.kind === 'audio' ? (f.acodec || '') + (f.bitrateKbps ? ' ' + Math.round(f.bitrateKbps) + 'k' : '') : '', f.sizeBytes ? '~' + this.fmtSize(f.sizeBytes) : '']
+      return parts.filter(Boolean).join(' · ');
+    },
+    async confirmFormat() {
+      const a = this.fmtAsk;
+      a.busy = true; a.error = null;
+      try {
+        const f = a.formats.find(x => x.id === a.choice);
+        const d = await this.api('/api/ytdlp/downloads', { url: a.url, title: a.title, format: f ? this.formatSelector(f) : null, name: a.name.trim() || null });
+        if (a.result) a.result.queued = true;
+        this.onYtDownload(d);
+        this.fmtAsk = null;
+      } catch (e) { a.error = 'Could not start download: ' + e.message; a.busy = false; }
+    },
+    addYtLink() {
+      this.askFormat(this.ytLink.trim(), null, null);
+      this.ytLink = '';
+    },
+    applyYtDownloads(r) { this.ytDownloads = r.downloads; this.ytDir = r.dir; },
+    async loadYtDownloads() {
+      try { this.applyYtDownloads(await this.api('/api/ytdlp/downloads')); } catch (e) { this.ytError = e.message; }
+    },
+    onYtDownload(d) {
+      const i = this.ytDownloads.findIndex(x => x.id === d.id);
+      if (i >= 0) this.ytDownloads[i] = d;
+      else this.ytDownloads.unshift(d);
+    },
+    async cancelYt(id) {
+      try { this.applyYtDownloads(await this.api('/api/ytdlp/downloads/' + id + '/cancel', {})); } catch (e) { this.ytError = e.message; }
+    },
+    async clearYt() {
+      try { this.applyYtDownloads(await this.api('/api/ytdlp/downloads/clear', {})); } catch (e) { this.ytError = e.message; }
+    },
+    fmtDuration(s) {
+      if (s == null) return '';
+      const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+      return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
     },
     debounce() {
       clearTimeout(this._t);
@@ -158,6 +240,35 @@ createApp({
     },
     async loadDownloads() {
       try { this.downloads = await this.api('/api/downloads'); } catch (e) { this.error = 'Could not load downloads: ' + e.message; }
+    },
+    baseName(p) { return (p || '').split(/[\\/]/).pop(); },
+    startRename(key, value) { this.ren = { key, value, orig: value }; this.$nextTick(() => { const el = document.querySelector('.item-title input.linkbox'); if (el) { el.focus(); el.select(); } }); },
+    async doRename() {
+      const r = this.ren; if (!r) return;
+      this.ren = null;
+      const v = r.value.trim();
+      if (!v || v === r.orig) return;
+      this.error = null;
+      try {
+        if (r.key[0] === 't') this.finished = await this.api('/api/finished/rename', { hash: r.key.slice(1), name: v });
+        else this.onYtDownload(await this.api('/api/ytdlp/downloads/' + r.key.slice(1) + '/rename', { name: v }));
+      } catch (e) { this.error = 'Rename failed: ' + e.message; }
+    },
+    async loadCleanup() {
+      this.cleanBusy = true; this.error = null;
+      try { this.clean = await this.api('/api/cleanup'); this.cleanSel = this.cleanSel.filter(p => this.clean.items.some(i => i.path === p)); }
+      catch (e) { this.error = 'Could not scan: ' + e.message; }
+      finally { this.cleanBusy = false; }
+    },
+    async doCleanup() {
+      this.cleanBusy = true; this.error = null;
+      try {
+        const r = await this.api('/api/cleanup/delete', { paths: this.cleanSel });
+        this.clean = r; this.cleanSel = [];
+        const f = Object.entries(r.failed || {});
+        if (f.length) this.error = 'Could not delete ' + f.length + ': ' + f.map(([k, v]) => v).join('; ');
+      } catch (e) { this.error = 'Cleanup failed: ' + e.message; }
+      finally { this.cleanBusy = false; }
     },
     async loadFinished() {
       try { this.finished = await this.api('/api/finished'); } catch (e) { this.error = 'Could not load finished downloads: ' + e.message; }
@@ -183,7 +294,7 @@ createApp({
     },
     onTracker(t) {
       if (this.tab === 'groups') this.debounce();
-      if (this.tab !== 'trackers') return;
+      if (this.tab !== 'settings' || this.sub !== 'trackers') return;
       const i = this.trackers.findIndex(x => x.url === t.url);
       if (i >= 0) this.trackers[i] = { ...this.trackers[i], ...t };
       else this.loadTrackers();
@@ -240,7 +351,7 @@ createApp({
       finally { this.saving = false; }
     },
     refresh() {
-      if (this.tab === 'trackers') return this.loadTrackers();
+      if (this.tab === 'settings' && this.sub === 'trackers') return this.loadTrackers();
       if (this.tab !== 'groups') return;
       if (this.openGroup) this.loadDetail(this.openGroup.id);
       return this.loadGroups();
@@ -277,11 +388,44 @@ createApp({
         this.loadGroups();
       } catch (e) { this.error = 'Remove failed: ' + e.message; }
     },
+    askDelete(kind, ids) { this.error = null; this.delAsk = { kind, ids: [...ids], deleteData: false }; },
+    async doDelete() {
+      const { kind, ids, deleteData } = this.delAsk;
+      this.delBusy = true;
+      try {
+        let failed = [];
+        if (kind === 'group') {
+          const r = await this.api('/api/groups/delete', { ids, deleteData });
+          this.groups = r.groups; this.selGroups = [];
+          if (this.openGroup && ids.includes(this.openGroup.id)) this.openGroup = null;
+          failed = Object.entries(r.failed || {});
+        } else {
+          const hashes = ids.filter(i => !i.startsWith('yt:')), yts = ids.filter(i => i.startsWith('yt:')).map(i => i.slice(3));
+          if (hashes.length) { const r = await this.api('/api/downloads/delete', { hashes, deleteData }); this.downloads = r.downloads; failed.push(...Object.entries(r.failed || {})); }
+          if (yts.length) { const r = await this.api('/api/ytdlp/downloads/delete', { ids: yts, deleteData }); this.applyYtDownloads(r); failed.push(...Object.entries(r.failed || {})); }
+          this.selDownloads = [];
+        }
+        if (failed.length) this.error = 'Could not delete ' + failed.length + ': ' + failed.map(([k, v]) => v).join('; ');
+        this.delAsk = null;
+      } catch (e) { this.error = 'Delete failed: ' + e.message; this.delAsk = null; }
+      finally { this.delBusy = false; }
+    },
+    async clearTrackers() {
+      this.clearing = true; this.recheckMsg = null; this.error = null;
+      try {
+        const r = await this.api('/api/trackers/clear', {});
+        this.trackers = r.trackers;
+        this.recheckMsg = r.cleared + ' unused tracker' + (r.cleared === 1 ? '' : 's') + ' cleared.';
+      } catch (e) { this.error = 'Clear failed: ' + e.message; }
+      finally { this.clearing = false; }
+    },
     async candidateAction(hash, action) {
       try { this.openGroup = await this.api('/api/groups/' + this.openGroup.id + '/candidates/' + hash + '/' + action, {}); }
       catch (e) { this.error = e.message; }
     },
     async createGroup() {
+      const nm = this.nameAsk ? this.nameAsk.value.trim() : '';
+      this.groupName = nm; this.renameFile = !!nm; this.nameAsk = null;
       this.creating = true; this.error = null;
       try {
         const sel = new Set(this.selected);
@@ -314,6 +458,7 @@ createApp({
     },
     async search() {
       this.loading = true; this.searchError = null;
+      if (this.withVideos) { this.ytQuery = this.query.replace(/"/g, '').trim(); this.searchYt(); }
       try {
         const data = await this.api('/api/search', {
           query: this.query.trim(),

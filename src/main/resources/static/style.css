@@ -370,3 +370,13 @@ dl.kv dd { margin:0; word-break:break-word; min-width:0; }
   .modal-head > button:last-child { order:-1; margin-left:-8px; }
   .modal-body { flex:1; padding:12px 16px calc(24px + env(safe-area-inset-bottom)); }
 }
+
+/* settings: save bar above and below the settings cards */
+.save-bar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+@media (max-width:720px) { .save-bar button { width:100%; } }
+
+.subtabs { display:flex; gap:4px; margin-bottom:12px; }
+.subtabs button { background:none; border:0; border-bottom:2px solid transparent; padding:8px 14px; cursor:pointer; color:var(--md-on-surface-variant); font:inherit; }
+.subtabs button.active { color:var(--md-primary); border-bottom-color:var(--md-primary); }
+
+.toolbar input.linkbox { flex:1 1 320px; min-width:0; width:auto; }
