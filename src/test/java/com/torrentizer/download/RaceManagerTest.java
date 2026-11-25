@@ -68,7 +68,7 @@ class RaceManagerTest {
         assertTrue(c.getAsBoolean(), "timed out");
     }
 
-    Path dirOf(TestTorrent t) { return dir.resolve(GROUP).resolve(t.hash()); }
+    Path dirOf(TestTorrent t) { return dir.resolve(t.name()); }
 
     @Test void keepsTwoDownloadsAndThrottlesTheSecond() throws Exception {
         TestTorrent a = TestTorrent.of("a", 32768, 200_000), b = TestTorrent.of("b", 32768, 200_000), c = TestTorrent.of("c", 32768, 200_000);
@@ -89,7 +89,7 @@ class RaceManagerTest {
         until(() -> !completed.isEmpty());
         assertEquals(List.of(a.hash()), completed);
         assertEquals(Download.State.COMPLETE, engine.get(a.hash()).state());
-        assertTrue(a.writtenTo(dirOf(a)));
+        assertTrue(a.writtenTo(dir));
         assertNull(engine.get(b.hash()), "the loser is cancelled and forgotten");
         assertFalse(Files.exists(dirOf(b)), "the loser's partial data is deleted");
         assertEquals(1, race.views().size());
@@ -114,7 +114,7 @@ class RaceManagerTest {
         assertTrue(Files.exists(dirOf(a)) && Files.exists(dirOf(b)));
 
         race.cancelDownload(a.hash(), false);
-        assertTrue(Files.exists(dirOf(a).resolve("a/d/f1.bin")), "kept data stays on disk");
+        assertTrue(Files.exists(dirOf(a).resolve("d/f1.bin")), "kept data stays on disk");
         assertNull(engine.get(a.hash()));
         assertTrue(retired.get(0).startsWith(a.hash()) && retired.get(0).contains("cancelled"));
         assertNotNull(engine.get(c.hash()), "the next candidate took the slot");
@@ -131,7 +131,7 @@ class RaceManagerTest {
         race.tick();
         race.stopGroup(GROUP, false);
         assertTrue(engine.all().isEmpty());
-        assertTrue(Files.exists(dirOf(a).resolve("a/d/f1.bin")) && Files.exists(dirOf(b).resolve("b/d/f1.bin")));
+        assertTrue(Files.exists(dirOf(a).resolve("d/f1.bin")) && Files.exists(dirOf(b).resolve("d/f1.bin")));
 
         race.tick();
         assertEquals(2, engine.all().size());

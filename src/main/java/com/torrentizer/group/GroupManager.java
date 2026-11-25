@@ -221,9 +221,9 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
     /** Renames the completed file to the group name; a failure is noted in the group's history and leaves the file as it is. */
     private void renameFinished(Group g, String hash, java.nio.file.Path dir, long now) {
         try {
-            java.nio.file.Path to = DownloadRename.apply(dir, g.name);
+            java.nio.file.Path to = DownloadRename.applyEntry(dir, g.name);
             store.logChange(g.id, hash, null, "renamed", to.getFileName().toString(), now);
-            store.renameFinished(hash, to.getFileName().toString(), dir.toString());
+            store.renameFinished(hash, to.getFileName().toString(), to.toString());
         } catch (java.io.IOException | RuntimeException e) {
             store.logChange(g.id, hash, null, "rename failed", e.getMessage(), now);
         }
@@ -490,22 +490,34 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             String hash = (String) f.get("hash");
             java.nio.file.Path path = java.nio.file.Path.of((String) f.get("path")).toAbsolutePath().normalize();
             if (done.equals(path.getParent())) continue; // already moved
-            if (!java.nio.file.Files.isDirectory(path)) continue; // nothing left there to move
-            List<java.nio.file.Path> entries;
-            try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.list(path)) { entries = s.toList(); }
-            catch (java.io.IOException e) { throw new IllegalStateException("could not read " + path + ": " + e.getMessage()); }
-            if (entries.size() != 1) throw new IllegalStateException("expected one downloaded item in " + path + ", found " + entries.size());
+            if (!java.nio.file.Files.exists(path)) continue; // nothing left there to move
+            java.nio.file.Path entry;
+            try { entry = entryOf(hash, path); }
+            catch (java.io.IOException | RuntimeException e) { throw new IllegalStateException(e.getMessage()); }
             java.nio.file.Path to;
             try {
-                to = DownloadRename.moveInto(entries.get(0), done);
+                to = DownloadRename.moveInto(entry, done);
             } catch (java.io.IOException | RuntimeException e) {
-                throw new IllegalStateException("could not move " + entries.get(0).getFileName() + " to " + done + ": " + e.getMessage());
+                throw new IllegalStateException("could not move " + entry.getFileName() + " to " + done + ": " + e.getMessage());
             }
-            DownloadRename.removeIfEmpty(path);
-            DownloadRename.removeIfEmpty(path.getParent());
+            if (!entry.equals(path)) { DownloadRename.removeIfEmpty(path); DownloadRename.removeIfEmpty(path.getParent()); } // old layout: {group}/{hash}/item
+            else if (isHashDir(entry.getParent())) DownloadRename.removeIfEmpty(entry.getParent()); // name clash: {hash}/item
             store.setFinishedPath(hash, to.toString());
         }
         forget(groupId);
+    }
+
+    private static boolean isHashDir(java.nio.file.Path p) {
+        return p != null && p.getFileName() != null && p.getFileName().toString().matches("(?i)[0-9a-f]{40}");
+    }
+
+    /** The downloaded file or folder of a finished download: its path, or for the old {group}/{hash} layout the single item inside it. */
+    private static java.nio.file.Path entryOf(String hash, java.nio.file.Path path) throws java.io.IOException {
+        if (!path.getFileName().toString().equalsIgnoreCase(hash) || !java.nio.file.Files.isDirectory(path)) return path;
+        List<java.nio.file.Path> entries;
+        try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.list(path)) { entries = s.toList(); }
+        if (entries.size() != 1) throw new IllegalStateException("expected one downloaded item in " + path + ", found " + entries.size());
+        return entries.get(0);
     }
 
     /** Renames the file or folder of a finished download on disk and in the Finished list. */
@@ -515,21 +527,14 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         Map<String, Object> f = store.finished().stream().filter(m -> hash.equals(m.get("hash"))).findFirst()
                 .orElseThrow(() -> new java.util.NoSuchElementException("no such finished download"));
         java.nio.file.Path path = java.nio.file.Path.of((String) f.get("path")).toAbsolutePath().normalize();
-        java.nio.file.Path done = java.nio.file.Path.of(downloadSettings.completedDir()).toAbsolutePath().normalize();
         try {
-            java.nio.file.Path entry = path, newPath = path;
-            if (!done.equals(path.getParent()) && java.nio.file.Files.isDirectory(path)) {
-                List<java.nio.file.Path> entries;
-                try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.list(path)) { entries = s.toList(); }
-                if (entries.size() != 1) throw new IllegalStateException("expected one item in " + path);
-                entry = entries.get(0);
-            } else newPath = path.resolveSibling(name);
+            java.nio.file.Path entry = entryOf(hash, path);
             java.nio.file.Path target = entry.resolveSibling(name);
             if (!target.equals(entry)) {
                 if (java.nio.file.Files.exists(target)) throw new IllegalStateException("a file named " + name + " already exists");
                 java.nio.file.Files.move(entry, target);
             }
-            store.renameFinished(hash, name, newPath.toString());
+            store.renameFinished(hash, name, entry.equals(path) ? target.toString() : path.toString());
         } catch (java.io.IOException e) {
             throw new IllegalStateException("could not rename: " + e.getMessage());
         }

@@ -56,7 +56,8 @@ public final class RaceManager implements AutoCloseable {
         void retired(String groupId, String hash, String reason);
     }
 
-    private record Entry(String groupId, String name, Path dir) {}
+    /** dir is the folder the torrent is written into (the download folder itself, or {hash} under it on a name clash); top is the downloaded file or folder. */
+    private record Entry(String groupId, String name, Path dir, Path top) {}
 
     private static final class Race {
         final Set<String> active = new LinkedHashSet<>();
@@ -147,8 +148,11 @@ public final class RaceManager implements AutoCloseable {
     }
 
     private void begin(String gid, Race r, Source src) {
-        Path dir = Path.of(settings.get().downloadDir()).resolve(gid).resolve(src.hash());
-        entries.put(src.hash(), new Entry(gid, src.name(), dir));
+        Path base = Path.of(settings.get().downloadDir()).toAbsolutePath().normalize();
+        String topName = src.info().name();
+        boolean clash = entries.entrySet().stream().anyMatch(e -> !e.getKey().equals(src.hash()) && e.getValue().top().getFileName().toString().equals(topName));
+        Path dir = clash || Files.isDirectory(base.resolve(src.hash())) ? base.resolve(src.hash()) : base;
+        entries.put(src.hash(), new Entry(gid, src.name(), dir, dir.resolve(topName).normalize()));
         r.active.add(src.hash());
         engine.start(src.hash(), src.info(), dir, src.peers());
         events.accept("download", view(src.hash()));
@@ -209,7 +213,7 @@ public final class RaceManager implements AutoCloseable {
         labels.remove(hash);
         races.remove(gid);
         events.accept("download", view(hash));
-        host.completed(gid, hash, entries.get(hash).dir());
+        host.completed(gid, hash, entries.get(hash).top());
     }
 
     private void retire(String gid, Race r, String hash, String reason, boolean deleteData) {
@@ -226,14 +230,13 @@ public final class RaceManager implements AutoCloseable {
         Entry e = entries.remove(hash);
         labels.remove(hash);
         engine.cancel(hash, deleteData);
-        if (deleteData && e != null) removeDirs(e.dir());
+        if (deleteData && e != null) removeDirs(e);
     }
 
-    private static void removeDirs(Path dir) {
-        try {
-            Files.deleteIfExists(dir);
-            Files.deleteIfExists(dir.getParent());
-        } catch (IOException ignored) { /* not empty: not ours */ }
+    /** Removes the per-hash folder used on a name clash, once empty; the download folder itself is never touched. */
+    private static void removeDirs(Entry e) {
+        try { if (e.dir().getFileName().toString().matches("(?i)[0-9a-f]{40}")) Files.deleteIfExists(e.dir()); }
+        catch (IOException ignored) { /* not empty: not ours */ }
     }
 
     private void release(Race r, String hash, boolean deleteData) {
@@ -358,7 +361,7 @@ public final class RaceManager implements AutoCloseable {
         m.put("etaSec", p.state() == Download.State.RUNNING && speed >= 1 ? (Object) Math.round(left / speed) : null);
         m.put("rateLimitBps", d.rateLimit());
         m.put("startedAt", d.startedAt());
-        m.put("path", e.dir().toString());
+        m.put("path", e.top().toString());
         m.put("error", p.error());
         return m;
     }

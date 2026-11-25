@@ -46,6 +46,22 @@ final class DownloadRename {
         return Files.move(top, target);
     }
 
+    /** Renames the file or folder {@code entry} to the sanitized group name, keeping a file's extension. Returns the new path. */
+    static Path applyEntry(Path entry, String groupName) throws IOException {
+        String base = sanitize(groupName);
+        if (base.isEmpty() || base.equals(".") || base.equals("..")) throw new IllegalArgumentException("group name has no usable characters");
+        String ext = "";
+        if (Files.isRegularFile(entry)) {
+            String fn = entry.getFileName().toString();
+            int dot = fn.lastIndexOf('.');
+            if (dot > 0) ext = fn.substring(dot);
+        }
+        Path target = entry.resolveSibling(base + ext);
+        if (target.equals(entry)) return entry;
+        if (Files.exists(target)) throw new FileAlreadyExistsException(target.toString());
+        return Files.move(entry, target);
+    }
+
     /**
      * Moves a file or folder into {@code into}, keeping its name. Across file systems (Docker volumes) it is copied first and
      * the original deleted only once the copy is complete; a failed copy is removed and the original left in place.

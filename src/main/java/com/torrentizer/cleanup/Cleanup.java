@@ -48,24 +48,35 @@ public final class Cleanup {
         Path dl = Path.of(groups.downloadDir()).toAbsolutePath().normalize();
         Path ytTemp = yt == null ? null : yt.tempDir().toAbsolutePath().normalize();
         Set<String> active = new HashSet<>();
-        for (Map<String, Object> m : groups.downloadViews()) active.add(String.valueOf(m.get("hash")).toLowerCase(Locale.ROOT));
-        Set<Path> finished = new HashSet<>();
+        Set<Path> keep = new HashSet<>();
+        for (Map<String, Object> m : groups.downloadViews()) {
+            active.add(String.valueOf(m.get("hash")).toLowerCase(Locale.ROOT));
+            if (m.get("path") != null) keep.add(Path.of((String) m.get("path")).toAbsolutePath().normalize());
+        }
         for (Map<String, Object> m : groups.finishedDownloads()) {
-            Object p = m.get("path");
-            if (p != null) finished.add(Path.of((String) p).toAbsolutePath().normalize());
+            if (m.get("path") != null) keep.add(Path.of((String) m.get("path")).toAbsolutePath().normalize());
         }
         if (Files.isDirectory(dl)) {
-            for (Path groupDir : list(dl)) {
-                if (!Files.isDirectory(groupDir) || groupDir.equals(ytTemp)) continue;
-                List<Path> hashDirs = list(groupDir);
-                for (Path h : hashDirs) {
-                    if (!active.contains(h.getFileName().toString().toLowerCase(Locale.ROOT)) && !finished.contains(h)) out.add(h);
-                }
-                if (hashDirs.isEmpty()) out.add(groupDir);
+            for (Path e : list(dl)) {
+                if (e.equals(ytTemp) || inUse(e, keep)) continue;
+                if (Files.isDirectory(e) && isHash(e.getFileName().toString()) && active.contains(e.getFileName().toString().toLowerCase(Locale.ROOT))) continue;
+                List<Path> kids = Files.isDirectory(e) ? list(e) : List.of();
+                if (!kids.isEmpty() && kids.stream().allMatch(k -> Files.isDirectory(k) && isHash(k.getFileName().toString())) && !isHash(e.getFileName().toString())) {
+                    // old layout: {group}/{hash}/data
+                    for (Path k : kids) if (!active.contains(k.getFileName().toString().toLowerCase(Locale.ROOT)) && !inUse(k, keep)) out.add(k);
+                } else out.add(e);
             }
         }
         if (ytTemp != null && !ytBusy && Files.isDirectory(ytTemp)) out.addAll(list(ytTemp));
         return out;
+    }
+
+    private static boolean isHash(String n) { return n.matches("(?i)[0-9a-f]{40}"); }
+
+    /** True when the path is, or holds, something a download or a finished entry points at. */
+    private static boolean inUse(Path p, Set<Path> keep) {
+        for (Path k : keep) if (k.startsWith(p)) return true;
+        return false;
     }
 
     private static List<Path> list(Path dir) {
