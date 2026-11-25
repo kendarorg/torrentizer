@@ -587,6 +587,38 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         events.accept("group", summary(g));
     }
 
+    /**
+     * Gives every candidate another chance: failed, expired, rejected and dropped ones are watched again, and the ones still being
+     * watched get a fresh watch window and a fresh probe. Candidates that are ready or downloading are left alone, and so are hashes
+     * that another group is already watching. Returns how many were rechecked.
+     */
+    public int recheck(String groupId) {
+        long now = clock.getAsLong();
+        Group g;
+        int n = 0;
+        synchronized (lock) {
+            g = group(groupId);
+            if (g.state != GroupState.ACTIVE && g.state != GroupState.NO_WORKING_SOURCE) throw new IllegalStateException("group is " + g.state.name().toLowerCase(Locale.ROOT));
+            for (Candidate c : List.copyOf(g.candidates.values())) {
+                if (c.state == CandidateState.DOWNLOADED || c.state == CandidateState.READY) continue;
+                Group other = liveHashes.get(c.hash);
+                if (other != null && other != g) continue;
+                if (c.state.live()) { polls.remove(c.hash); if (dht != null) dht.remove(c.hash); probes.remove(c.hash); }
+                long expires = now + PollSchedule.watchWindowMs(settings, random);
+                Candidate fresh = new Candidate(c.hash, c.name, c.magnet, c.source, c.sizeBytes, c.trackers, CandidateState.WATCHING, c.promoted, now, expires, 0, 0, 0, null);
+                g.candidates.put(c.hash, fresh);
+                liveHashes.put(c.hash, g);
+                store.saveCandidate(g.id, fresh);
+                store.logChange(g.id, c.hash, c.state.name(), CandidateState.WATCHING.name(), "rechecked by user", now);
+                watch(fresh);
+                n++;
+            }
+            if (n > 0 && g.state == GroupState.NO_WORKING_SOURCE) setGroupState(g, GroupState.ACTIVE, "candidates rechecked", now);
+        }
+        events.accept("group", summary(g));
+        return n;
+    }
+
     /** Expires live candidates whose watch window ended; a group left without live candidates has no working source. */
     public void sweep(long now) {
         List<Group> changed = new ArrayList<>();

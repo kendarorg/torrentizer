@@ -298,6 +298,9 @@ public class WebServer implements AutoCloseable {
             JsonNode b = body(x);
             groups.cancel(id, b.path("deleteData").asBoolean(false));
             json(x, 200, groups.detail(id));
+        } else if (p.length == 3 && p[2].equals("recheck") && method.equals("POST")) {
+            groups.recheck(id);
+            json(x, 200, groups.detail(id));
         } else if (p.length == 3 && p[2].equals("remove") && method.equals("POST")) {
             groups.remove(id);
             json(x, 200, groups.list());

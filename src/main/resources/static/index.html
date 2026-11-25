@@ -212,7 +212,11 @@
             <span v-if="openGroup.maxSize"> | max {{ openGroup.maxSize.value }} {{ openGroup.maxSize.unit }}</span></small>
           <div v-if="openGroup.state === 'COMPLETE'" class="ok">Complete: one download verified; the other was cancelled and its partial data deleted.</div>
           <div v-if="openGroup.state === 'NO_WORKING_SOURCE'" class="warning">No working source: every candidate expired, was rejected or dropped. Repeat the search later.</div>
-          <h2 class="section">Candidates</h2>
+          <div class="toolbar">
+            <h2 class="section" style="margin:0">Candidates</h2>
+            <span class="spacer"></span>
+            <button :disabled="openGroup.state !== 'ACTIVE' && openGroup.state !== 'NO_WORKING_SOURCE'" @click="recheckGroup" title="Watch every failed, expired, rejected or dropped candidate again, and restart the check of the ones still being watched">Recheck all</button>
+          </div>
           <div class="list">
             <div class="item" v-for="c in openGroup.candidates" :key="c.hash">
               <div class="item-title">{{ c.name }} <span v-if="c.promoted" class="badge">promoted</span></div>

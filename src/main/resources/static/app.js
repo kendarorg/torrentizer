@@ -419,6 +419,10 @@ createApp({
       } catch (e) { this.error = 'Clear failed: ' + e.message; }
       finally { this.clearing = false; }
     },
+    async recheckGroup() {
+      try { this.openGroup = await this.api('/api/groups/' + this.openGroup.id + '/recheck', {}); }
+      catch (e) { this.error = e.message; }
+    },
     async candidateAction(hash, action) {
       try { this.openGroup = await this.api('/api/groups/' + this.openGroup.id + '/candidates/' + hash + '/' + action, {}); }
       catch (e) { this.error = e.message; }
