@@ -2,18 +2,23 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f8f9ff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
 <title>Torrentizer</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="app">
   <header>
-    <h1>Torrentizer</h1>
+    <div class="appbar">
+      <h1>Torrentizer</h1>
+      <span class="live" :class="{on: live}">{{ live ? 'live' : 'offline' }}</span>
+    </div>
     <nav>
-      <button v-for="t in tabs" :key="t.id" :class="{active: tab===t.id}" @click="tab=t.id">{{ t.label }}<span v-if="t.id==='search' && loading"> ...</span></button>
+      <button v-for="t in tabs" :key="t.id" :class="{active: tab===t.id}" @click="tab=t.id"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="t.icon"/></svg><span v-if="t.id==='search' && loading" class="nav-dot"></span></span><span class="nav-label">{{ t.label }}</span></button>
     </nav>
-    <span class="live" :class="{on: live}">{{ live ? 'live' : 'offline' }}</span>
+    <div class="linear-progress" v-if="loading"><div></div></div>
   </header>
 
   <main v-if="tab==='search'">
@@ -55,24 +60,33 @@
         <input type="text" v-model="groupName" placeholder="Group name (optional)" class="groupname">
         <label class="inline" title="When the download completes, rename its file to the group name (illegal characters are removed; the extension is kept)"><input type="checkbox" v-model="renameFile"> rename file</label>
         <button class="primary" :disabled="!selected.length || creating" @click="createGroup">Create group from selection</button>
+        <span class="mobile-sort">
+          <label class="inline"><input type="checkbox" :checked="allSelected" @change="toggleAll($event.target.checked)"> all</label>
+          <span class="spacer"></span>
+          <select v-model="sortKey" aria-label="Sort by">
+            <option value="name">Name</option><option value="size">Size</option><option value="seeders">Seeders</option>
+            <option value="leechers">Leechers</option><option value="sources">Sources</option><option value="trackers">Trackers</option>
+          </select>
+          <button type="button" class="sortdir" @click="sortDir = sortDir === 'asc' ? 'desc' : 'asc'" :title="sortDir === 'asc' ? 'Ascending' : 'Descending'">{{ sortDir === 'asc' ? '▲' : '▼' }}</button>
+        </span>
       </div>
       <div class="scroll">
-      <table>
+      <table class="results">
         <thead><tr>
           <th><input type="checkbox" :checked="allSelected" @change="toggleAll($event.target.checked)"></th>
           <th class="sortable" @click="setSort('name')">Name{{ sortMark('name') }}</th><th class="num sortable" @click="setSort('size')">Size{{ sortMark('size') }}</th><th class="num sortable" @click="setSort('seeders')">Seeders{{ sortMark('seeders') }}</th><th class="num sortable" @click="setSort('leechers')">Leechers{{ sortMark('leechers') }}</th><th class="sortable" @click="setSort('sources')">Sources{{ sortMark('sources') }}</th><th class="num sortable" @click="setSort('trackers')">Trackers{{ sortMark('trackers') }}</th>
         </tr></thead>
         <tbody>
           <tr v-for="r in sortedResults" :key="r.infoHash || r.name">
-            <td><input type="checkbox" :value="r.infoHash" v-model="selected"></td>
-            <td class="name"><a :href="r.magnet" :title="r.magnet">{{ r.name }}</a><small v-if="r.category" class="muted"> {{ r.category }}</small></td>
-            <td class="num">{{ fmtSize(r.sizeBytes) }}</td>
-            <td class="num">{{ r.seeders }}</td>
-            <td class="num">{{ r.leechers }}</td>
-            <td>{{ r.source }}</td>
-            <td class="num">{{ (r.trackers || []).length }}</td>
+            <td class="sel"><input type="checkbox" :value="r.infoHash" v-model="selected"></td>
+            <td class="name" data-label="Name"><a :href="r.magnet" :title="r.magnet">{{ r.name }}</a><small v-if="r.category" class="muted"> {{ r.category }}</small></td>
+            <td class="num" data-label="Size">{{ fmtSize(r.sizeBytes) }}</td>
+            <td class="num" data-label="Seeders">{{ r.seeders }}</td>
+            <td class="num" data-label="Leechers">{{ r.leechers }}</td>
+            <td class="src" data-label="Sources">{{ r.source }}</td>
+            <td class="num" data-label="Trackers">{{ (r.trackers || []).length }}</td>
           </tr>
-          <tr v-if="!results.length"><td colspan="7" class="muted">No results.</td></tr>
+          <tr v-if="!results.length" class="empty"><td colspan="7" class="muted">No results.</td></tr>
         </tbody>
       </table>
       </div>
@@ -82,6 +96,7 @@
     <div class="panels" v-if="searched">
       <section class="card">
         <h2>Indexers</h2>
+        <div class="scroll">
         <table>
           <thead><tr><th>Name</th><th>Status</th><th class="num">ms</th><th class="num">Results</th><th>Error</th></tr></thead>
           <tbody>
@@ -93,6 +108,7 @@
             <tr v-if="!indexers.length"><td colspan="5" class="muted">No indexers.</td></tr>
           </tbody>
         </table>
+        </div>
       </section>
       <section class="card">
         <h2>Filters</h2>
@@ -186,10 +202,10 @@
             <div v-if="!(openGroup.candidates || []).length" class="muted">No candidates.</div>
           </div>
           <h2 class="section">History</h2>
-          <table><tbody>
+          <div class="scroll"><table><tbody>
             <tr v-for="(h, i) in openGroup.changes" :key="i"><td class="nowrap">{{ fmtTime(h.at) }}</td><td><small>{{ h.hash || 'group' }}</small></td>
               <td class="nowrap">{{ h.from || '-' }} &rarr; {{ h.to }}</td><td class="muted">{{ h.note }}</td></tr>
-          </tbody></table>
+          </tbody></table></div>
         </div>
       </div>
     </div>
