@@ -121,6 +121,19 @@ class GroupManagerTest {
         assertEquals(GroupState.ACTIVE, g.state);
     }
 
+    @Test void unpromoteTakesThePickOff() {
+        var g = gm.create("a", "q", List.of(), null, null, List.of(r(1), r(2))).group();
+        gm.promote(g.id, h(1));
+        assertTrue(g.candidates.get(h(1)).promoted);
+        gm.unpromote(g.id, h(1));
+        assertFalse(g.candidates.get(h(1)).promoted);
+        gm.unpromote(g.id, h(1)); // already off: no-op
+        db.flush();
+        assertTrue(store.changes(g.id, 10).stream().anyMatch(m -> "unpromoted".equals(m.get("note"))));
+        gm.drop(g.id, h(1));
+        assertThrows(IllegalStateException.class, () -> gm.unpromote(g.id, h(1)));
+    }
+
     @Test void dropAndPromote() {
         var g = gm.create("a", "q", List.of(), null, null, List.of(r(1), r(2))).group();
         gm.promote(g.id, h(1));

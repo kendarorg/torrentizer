@@ -134,6 +134,12 @@ public final class Store {
         });
     }
 
+    public CompletableFuture<Void> deleteFinished(String hash) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM finished_downloads WHERE hash=?")) { ps.setString(1, hash); ps.executeUpdate(); }
+        });
+    }
+
     public CompletableFuture<Void> setFinishedPath(String hash, String path) {
         return db.write(c -> {
             try (PreparedStatement ps = c.prepareStatement("UPDATE finished_downloads SET path=? WHERE hash=?")) {

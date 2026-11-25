@@ -153,6 +153,17 @@ class RaceManagerTest {
         assertEquals("PRIORITY", race.priorityOf(c.hash()), "a pinned download keeps the priority");
     }
 
+    @Test void unpromoteKeepsTheDownloadButReleasesThePin() throws Exception {
+        TestTorrent a = TestTorrent.of("a", 32768, 100_000), b = TestTorrent.of("b", 32768, 100_000), c = TestTorrent.of("c", 32768, 100_000);
+        settings = DownloadSettings.fromMap(Map.of("downloadDir", dir.toString(), "stallTimeoutSec", "600"));
+        source(a, false); source(b, false); source(c, false);
+        race.tick();
+        race.promote(GROUP, c.hash());
+        race.unpromote(GROUP, c.hash());
+        assertNotNull(engine.get(c.hash()), "the download keeps running");
+        assertEquals(2, engine.all().size());
+    }
+
     @Test void droppedCandidateIsCancelledWithItsData() throws Exception {
         TestTorrent a = TestTorrent.of("a", 32768, 100_000), b = TestTorrent.of("b", 32768, 100_000);
         settings = DownloadSettings.fromMap(Map.of("downloadDir", dir.toString(), "stallTimeoutSec", "600"));

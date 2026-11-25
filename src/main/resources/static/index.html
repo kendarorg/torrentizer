@@ -16,12 +16,16 @@
       <span class="live" :class="{on: live}">{{ live ? 'live' : 'offline' }}</span>
     </div>
     <nav>
-      <button v-for="t in tabs" :key="t.id" :class="{active: tab===t.id}" @click="tab=t.id"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="t.icon"/></svg><span v-if="t.id==='search' && loading" class="nav-dot"></span></span><span class="nav-label">{{ t.label }}</span></button>
+      <button v-for="t in tabs" :key="t.id" :class="{active: tab===t.id || (t.id==='search' && tab==='groups')}" @click="tab=t.id"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="t.icon"/></svg><span v-if="t.id==='search' && loading" class="nav-dot"></span></span><span class="nav-label">{{ t.label }}</span></button>
     </nav>
     <div class="linear-progress" v-if="loading"><div></div></div>
   </header>
 
   <main v-if="tab==='search'">
+    <div class="subtabs">
+      <button :class="{active: tab==='search'}" @click="tab='search'">Search</button>
+      <button :class="{active: tab==='groups'}" @click="tab='groups'">Groups</button>
+    </div>
     <form class="card" @submit.prevent="search">
       <label class="block">Query<span v-if="indexers.length" class="muted"> — {{ indexers.filter(i => i.ok).length }} indexers active<span v-if="indexers.some(i => !i.ok)"> ({{ indexers.filter(i => !i.ok).length }} failed)</span></span>
         <input type="text" v-model="query" placeholder='e.g. ubuntu "22.04" desktop' autofocus>
@@ -120,10 +124,10 @@
           <span class="badge" :class="yt.installed ? 'OK' : 'FAILED'">{{ yt.installed ? 'installed' : 'not installed' }}</span>
           <span v-if="yt.version">version {{ yt.version }} ({{ yt.source }})</span>
           <span class="badge" :class="yt.ffmpegInstalled ? 'OK' : 'BACKOFF'">ffmpeg {{ yt.ffmpegInstalled ? (yt.ffmpegVersion || 'installed') : 'missing' }}</span>
-          <small v-if="!yt.installed" class="muted">It is installed automatically on the first search.</small>
+          <small v-if="!yt.installed" class="muted">Not installed: install it in Settings → yt-dlp (or it is installed automatically on the first search).</small>
         </template>
         <span class="spacer"></span>
-        <button :disabled="ytInstalling || (yt && yt.installing)" @click="installYt" title="Downloads the latest yt-dlp and ffmpeg into the data folder; it then takes precedence over the copy in the image or on the PATH">{{ ytInstalling ? 'Installing…' : (yt && yt.installed ? 'Reinstall latest' : 'Install') }}</button>
+        <button type="button" @click="tab='settings'; sub='ytdlp'" title="Install or reinstall yt-dlp and ffmpeg in Settings">Manage in Settings</button>
       </div>
     </section>
     <form class="card toolbar" @submit.prevent="addYtLink">
@@ -168,6 +172,10 @@
   </main>
 
   <main v-else-if="tab==='groups'">
+    <div class="subtabs">
+      <button :class="{active: tab==='search'}" @click="tab='search'">Search</button>
+      <button :class="{active: tab==='groups'}" @click="tab='groups'">Groups</button>
+    </div>
     <div v-if="error && !openGroup" class="error">{{ error }}</div>
     <section class="card">
       <h2>Groups</h2>
@@ -232,7 +240,8 @@
                 </span>
                 <span class="actions">
                   <template v-if="(c.state === 'WATCHING' || c.state === 'ALIVE' || c.state === 'READY') && openGroup.state === 'ACTIVE'">
-                    <button class="link" :disabled="c.promoted" @click="candidateAction(c.hash, 'promote')">Promote</button>
+                    <button v-if="!c.promoted" class="link" title="Use this one first, whatever the ranking says" @click="candidateAction(c.hash, 'promote')">Promote</button>
+                    <button v-else class="link" title="Rank this candidate by the evidence again" @click="candidateAction(c.hash, 'unpromote')">Unpromote</button>
                     <button class="link danger" @click="candidateAction(c.hash, 'drop')">Drop</button>
                   </template>
                   <button class="link" @click="showDetail('candidate', c.hash)">Open</button>
@@ -322,7 +331,7 @@
               <small class="muted">{{ f.groupName }}</small>
               <small class="muted">{{ f.path }}</small>
             </span>
-            <span class="actions"><button class="link" @click="startRename('t'+f.hash, f.name)">Rename</button><button class="link" @click="showDetail('finished', f.hash)">Open</button></span>
+            <span class="actions"><button class="link" @click="startRename('t'+f.hash, f.name)">Rename</button><button class="link danger" @click="askDelete('finished', [f.hash])">Remove</button><button class="link" @click="showDetail('finished', f.hash)">Open</button></span>
           </div>
         </div>
         <div class="item" v-for="d in ytDone" :key="'yt'+d.id">
@@ -335,7 +344,7 @@
               <span class="badge">video</span>
               <small><a class="muted" :href="d.url" target="_blank" rel="noopener" :title="d.url">{{ d.title }}</a></small>
             </span>
-            <span class="actions"><button class="link" @click="startRename('y'+d.id, baseName(d.file))">Rename</button></span>
+            <span class="actions"><button class="link" @click="startRename('y'+d.id, baseName(d.file))">Rename</button><button class="link danger" @click="askDelete('finished', ['yt:'+d.id])">Remove</button></span>
           </div>
         </div>
         <div v-if="!finished.length && !ytDone.length" class="muted">No finished downloads yet.</div>
@@ -454,6 +463,22 @@
         </div>
       </section>
     </template>
+    <template v-else-if="sub==='ytdlp'">
+      <div v-if="ytError" class="error">{{ ytError }}</div>
+      <section class="card">
+        <h2>yt-dlp</h2>
+        <div class="toolbar">
+          <span v-if="!yt" class="muted">Checking…</span>
+          <template v-else>
+            <span class="badge" :class="yt.installed ? 'OK' : 'FAILED'">{{ yt.installed ? 'installed' : 'not installed' }}</span>
+            <span v-if="yt.version">version {{ yt.version }} ({{ yt.source }})</span>
+            <span class="badge" :class="yt.ffmpegInstalled ? 'OK' : 'BACKOFF'">ffmpeg {{ yt.ffmpegInstalled ? (yt.ffmpegVersion || 'installed') : 'missing' }}</span>
+          </template>
+        </div>
+        <p class="muted">Downloads the latest yt-dlp and ffmpeg into the data folder. That copy then takes precedence over the one in the image or on the PATH. Update it when video searches or downloads start failing.</p>
+        <button :disabled="ytInstalling || (yt && yt.installing)" @click="installYt">{{ ytInstalling ? 'Installing…' : (yt && yt.installed ? 'Reinstall latest' : 'Install') }}</button>
+      </section>
+    </template>
     <template v-else-if="sub==='indexers'">
       <div v-if="error" class="error">{{ error }}</div>
         <section class="card">
@@ -518,9 +543,10 @@
 
   <div v-if="delAsk" class="modal-backdrop" @click.self="delAsk = null">
     <div class="modal" style="max-width:28rem">
-      <div class="modal-head"><strong class="modal-title">Delete {{ delAsk.ids.length }} {{ delAsk.kind }}{{ delAsk.ids.length === 1 ? '' : 's' }}?</strong></div>
-      <p class="muted">Running downloads are stopped. Finished files of complete items are never deleted.</p>
-      <label class="inline"><input type="checkbox" v-model="delAsk.deleteData"> also delete the downloaded content</label>
+      <div class="modal-head"><strong class="modal-title">{{ delAsk.kind === 'finished' ? 'Remove' : 'Delete' }} {{ delAsk.ids.length }} {{ delAsk.kind === 'finished' ? 'finished item' : delAsk.kind }}{{ delAsk.ids.length === 1 ? '' : 's' }}?</strong></div>
+      <p v-if="delAsk.kind === 'finished'" class="muted">The entry is removed from the Finished list.</p>
+      <p v-else class="muted">Running downloads are stopped. Finished files of complete items are never deleted.</p>
+      <label class="inline"><input type="checkbox" v-model="delAsk.deleteData"> {{ delAsk.kind === 'finished' ? 'also delete the file(s) from disk' : 'also delete the downloaded content' }}</label>
       <div class="actions" style="margin-top:1rem">
         <button class="danger" :disabled="delBusy" @click="doDelete">{{ delBusy ? 'Deleting…' : 'Delete' }}</button>
         <button @click="delAsk = null">Back</button>

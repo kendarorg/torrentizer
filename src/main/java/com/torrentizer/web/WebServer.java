@@ -116,6 +116,12 @@ public class WebServer implements AutoCloseable {
             }
             case "/api/downloads" -> json(x, 200, groups.downloadViews());
             case "/api/finished" -> json(x, 200, groups.finishedDownloads());
+            case "/api/finished/delete" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                JsonNode b = body(x);
+                var failed = groups.removeFinished(strings(b.path("hashes")), b.path("deleteData").asBoolean(false));
+                json(x, 200, Map.of("failed", failed, "finished", groups.finishedDownloads()));
+            }
             case "/api/finished/rename" -> {
                 if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
                 JsonNode b = body(x);
@@ -269,7 +275,7 @@ public class WebServer implements AutoCloseable {
         }
     }
 
-    /** /api/groups, /api/groups/{id}, .../cancel, .../candidates, .../candidates/{hash}/drop|promote */
+    /** /api/groups, /api/groups/{id}, .../cancel, .../candidates, .../candidates/{hash}/drop|promote|unpromote */
     private void groupsApi(HttpExchange x, String method, String path) throws Exception {
         String[] p = path.substring("/api/groups".length()).split("/");
         // p[0] is "" ; p[1]=id, p[2]=cancel|candidates, p[3]=hash, p[4]=action
@@ -314,6 +320,9 @@ public class WebServer implements AutoCloseable {
             json(x, 200, groups.detail(id));
         } else if (p.length == 5 && p[2].equals("candidates") && method.equals("POST") && p[4].equals("promote")) {
             groups.promote(id, p[3]);
+            json(x, 200, groups.detail(id));
+        } else if (p.length == 5 && p[2].equals("candidates") && method.equals("POST") && p[4].equals("unpromote")) {
+            groups.unpromote(id, p[3]);
             json(x, 200, groups.detail(id));
         } else json(x, 404, Map.of("error", "not found"));
     }

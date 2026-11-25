@@ -323,6 +323,13 @@ public final class RaceManager implements AutoCloseable {
         throttle(r, settings.get());
     }
 
+    /** Takes the user's pin off the hash: its download keeps running, but the priority goes back to the fastest one at the next re-rank. */
+    public synchronized void unpromote(String groupId, String hash) {
+        Race r = races.get(groupId);
+        if (r == null || !hash.equals(r.pinned)) return;
+        r.pinned = null;
+    }
+
     // ---- views
 
     public synchronized List<Map<String, Object>> views() {

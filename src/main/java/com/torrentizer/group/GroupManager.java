@@ -467,6 +467,10 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
     }
 
     private static void deleteTree(java.nio.file.Path dir) {
+        if (java.nio.file.Files.isRegularFile(dir)) {
+            try { java.nio.file.Files.deleteIfExists(dir); } catch (java.io.IOException e) { throw new IllegalStateException("could not delete " + dir + ": " + e.getMessage()); }
+            return;
+        }
         if (!java.nio.file.Files.isDirectory(dir)) return;
         try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.walk(dir)) {
             for (java.nio.file.Path p : s.sorted(java.util.Comparator.reverseOrder()).toList()) java.nio.file.Files.deleteIfExists(p);
@@ -507,6 +511,25 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             store.setFinishedPath(hash, to.toString());
         }
         forget(groupId);
+    }
+
+    /** Removes finished downloads from the Finished list; with deleteData their files are deleted too. Returns hash -> reason for the ones that failed. */
+    public Map<String, String> removeFinished(Collection<String> hashes, boolean deleteData) {
+        Map<String, String> failed = new java.util.LinkedHashMap<>();
+        List<Map<String, Object>> all = store.finished();
+        for (String h : hashes) {
+            Map<String, Object> f = all.stream().filter(m -> h.equals(m.get("hash"))).findFirst().orElse(null);
+            if (f == null) { failed.put(h, "no such finished download"); continue; }
+            if (deleteData) {
+                try {
+                    java.nio.file.Path path = java.nio.file.Path.of((String) f.get("path")).toAbsolutePath().normalize();
+                    if (java.nio.file.Files.exists(path)) deleteTree(entryOf(h, path));
+                    if (isHashDir(path)) DownloadRename.removeIfEmpty(path);
+                } catch (java.io.IOException | RuntimeException e) { failed.put(h, "could not delete the files: " + e.getMessage()); continue; }
+            }
+            store.deleteFinished(h);
+        }
+        return failed;
     }
 
     private static boolean isHashDir(java.nio.file.Path p) {
@@ -584,6 +607,23 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             }
         }
         races.promote(groupId, lower(hash));
+        events.accept("group", summary(g));
+    }
+
+    /** Takes the user's pick off the candidate: it is ranked by the evidence again, and a download of it no longer has a guaranteed priority. */
+    public void unpromote(String groupId, String hash) {
+        long now = clock.getAsLong();
+        Group g;
+        synchronized (lock) {
+            g = group(groupId);
+            Candidate c = liveCandidate(g, hash);
+            if (c.promoted) {
+                c.promoted = false;
+                store.saveCandidate(g.id, c);
+                store.logChange(g.id, hash, c.state.name(), c.state.name(), "unpromoted", now);
+            }
+        }
+        races.unpromote(groupId, lower(hash));
         events.accept("group", summary(g));
     }
 
