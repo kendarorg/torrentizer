@@ -26,6 +26,7 @@ createApp({
       finished: [],
       groups: [], openGroup: null, cancelling: null, deleteData: false, live: false,
       trackers: [],
+      detail: null,
       settings: {}, form: {}, conn: null, saving: false, saved: false,
       settingGroups: [
         { title: 'Connection limits', fields: [
@@ -69,6 +70,19 @@ createApp({
     };
   },
   computed: {
+    /** The item shown in the details dialog, looked up live so it follows updates. */
+    detailItem() {
+      const d = this.detail;
+      if (!d) return null;
+      const list = d.kind === 'candidate' ? (this.openGroup && this.openGroup.candidates) || []
+        : d.kind === 'download' ? this.downloads : d.kind === 'finished' ? this.finished : this.trackers;
+      return list.find(x => (d.kind === 'tracker' ? x.url : x.hash) === d.key) || null;
+    },
+    detailTitle() {
+      const x = this.detailItem;
+      if (!x) return '';
+      return this.detail.kind === 'tracker' ? (x.dht ? 'DHT (mainline)' : x.url) : x.name;
+    },
     allSelected() { return this.results.length > 0 && this.selected.length === this.results.length; },
     sortedResults() {
       const k = this.sortKey, dir = this.sortDir === 'asc' ? 1 : -1;
@@ -89,6 +103,20 @@ createApp({
     } catch (e) { this.error = 'Could not load file types: ' + e.message; }
     this.connectEvents();
     this.loadGroups();
+    // Truncated text (ellipsis) shows its full content as a tooltip on hover.
+    document.addEventListener('mouseover', e => {
+      for (let el = e.target; el && el !== document.body; el = el.parentElement) {
+        if (!el.matches('.item-title, .item-info, .item-info > *, .modal-title')) continue;
+        if (el.scrollWidth > el.clientWidth) el.title = el.innerText.replace(/\s+/g, ' ').trim();
+        else if (el.dataset.autoTitle) el.removeAttribute('title');
+        if (el.title) el.dataset.autoTitle = '1';
+      }
+    });
+    window.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      if (this.detail) this.detail = null;
+      else if (this.openGroup) this.closeDetail();
+    });
   },
   watch: {
     sortKey() { this.saveSearch(); }, sortDir() { this.saveSearch(); },
@@ -96,7 +124,7 @@ createApp({
     minValue() { this.saveSearch(); }, minUnit() { this.saveSearch(); },
     maxValue() { this.saveSearch(); }, maxUnit() { this.saveSearch(); },
     tab(t) {
-      this.error = null; this.saved = false;
+      this.error = null; this.saved = false; this.detail = null;
       if (t === 'groups') this.refresh();
       if (t === 'downloads') this.loadDownloads();
       if (t === 'finished') this.loadFinished();
@@ -204,7 +232,8 @@ createApp({
     refresh() {
       if (this.tab === 'trackers') return this.loadTrackers();
       if (this.tab !== 'groups') return;
-      return this.openGroup ? this.loadDetail(this.openGroup.id) : this.loadGroups();
+      if (this.openGroup) this.loadDetail(this.openGroup.id);
+      return this.loadGroups();
     },
     async loadGroups() {
       try { this.groups = await this.api('/api/groups'); } catch (e) { this.error = 'Could not load groups: ' + e.message; }
@@ -213,7 +242,15 @@ createApp({
       try { this.openGroup = await this.api('/api/groups/' + id); } catch (e) { this.error = e.message; }
     },
     async openDetail(id) { this.error = null; this.cancelling = null; await this.loadDetail(id); },
-    closeDetail() { this.openGroup = null; this.cancelling = null; this.loadGroups(); },
+    closeDetail() { this.openGroup = null; this.cancelling = null; this.detail = null; this.error = null; this.loadGroups(); },
+    showDetail(kind, key) { this.detail = { kind, key }; },
+    pct(d) { return d.pieces ? Math.floor(100 * d.verified / d.pieces) : 0; },
+    /** Non-zero candidate counts of a group, e.g. "1 downloaded, 2 ready of 9". */
+    groupCounts(g) {
+      const c = g.counts, parts = ['downloaded', 'failed', 'ready', 'alive', 'watching', 'rejected']
+        .filter(k => c[k]).map(k => c[k] + ' ' + k);
+      return (parts.length ? parts.join(', ') + ' of ' : '') + c.total + ' candidates';
+    },
     async cancelGroup(id) {
       try {
         const g = await this.api('/api/groups/' + id + '/cancel', { deleteData: this.deleteData });
