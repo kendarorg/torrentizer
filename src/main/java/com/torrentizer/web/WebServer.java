@@ -112,6 +112,11 @@ public class WebServer implements AutoCloseable {
                 groups.enableTracker(body(x).path("url").asText(""));
                 json(x, 200, groups.trackers());
             }
+            case "/api/trackers/recheck" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                int n = groups.recheckAllTrackers();
+                json(x, 200, Map.of("rechecked", n, "trackers", groups.trackers()));
+            }
             case "/api/shutdown" -> {
                 if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
                 json(x, 200, Map.of("status", "shutting down"));

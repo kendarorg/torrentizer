@@ -91,6 +91,12 @@ public final class DhtPoller implements AutoCloseable {
         wake.release();
     }
 
+    /** Re-enables the DHT and makes every hash due at {@code now} (lookups stay rate-limited). */
+    public void recheck(long now) {
+        for (Entry e : entries.values()) e.nextDue = now;
+        enable();
+    }
+
     /** Looks up at most one due hash that needs the DHT. Returns when to run next (Long.MAX_VALUE: nothing to do). */
     public long runOnce(long now) {
         DhtSettings d = settings.get();

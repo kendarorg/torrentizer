@@ -275,6 +275,10 @@
     <div v-if="error" class="error">{{ error }}</div>
     <section class="card">
       <h2>Trackers</h2>
+      <div class="toolbar">
+        <button :disabled="rechecking" @click="recheckTrackers">{{ rechecking ? 'Rechecking…' : 'Recheck all trackers' }}</button>
+        <span v-if="recheckMsg" class="muted">{{ recheckMsg }}</span>
+      </div>
       <div class="list">
         <div class="item" v-for="t in trackers" :key="t.url">
           <div class="item-title">{{ t.dht ? 'DHT (mainline)' : t.url }}</div>
@@ -326,6 +330,12 @@
       <p class="muted">Adds every public indexer that Jackett knows but has not configured yet. This also runs automatically at startup.</p>
       <button :disabled="reloading" @click="reloadIndexers">{{ reloading ? 'Reloading…' : 'Reload Jackett indexers' }}</button>
       <p v-if="reloadMsg" class="muted">{{ reloadMsg }}</p>
+    </section>
+    <section class="card">
+      <h2>Trackers</h2>
+      <p class="muted">Clears failures and backoff on every tracker (including disabled ones and the DHT), re-enables them and polls all their hashes again as soon as possible.</p>
+      <button :disabled="rechecking" @click="recheckTrackers">{{ rechecking ? 'Rechecking…' : 'Recheck all trackers' }}</button>
+      <p v-if="recheckMsg" class="muted">{{ recheckMsg }}</p>
     </section>
     <section class="card">
       <h2>Shutdown</h2>

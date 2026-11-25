@@ -101,6 +101,17 @@ public final class PollManager implements AutoCloseable {
         return true;
     }
 
+    /** Resets the health of every known tracker and makes all their hashes due now. Returns how many trackers were reset. */
+    public synchronized int recheckAll() {
+        long now = System.currentTimeMillis();
+        for (var e : health.entrySet()) {
+            e.getValue().enable();
+            TrackerPoller p = pollers.get(e.getKey());
+            if (p != null) p.recheck(now);
+        }
+        return health.size();
+    }
+
     public synchronized boolean polling(String url) { return pollers.containsKey(url); }
 
     public synchronized int pollerCount() { return pollers.size(); }

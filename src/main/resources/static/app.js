@@ -20,6 +20,7 @@ createApp({
       loading: false, searched: false, error: null, searchError: null,
       results: [], indexers: [], warnings: [], total: 0,
       reloading: false, reloadMsg: null,
+      rechecking: false, recheckMsg: null,
       filtered: { quoted: 0, fileType: 0, size: 0 },
       selected: [], groupName: '', renameFile: true, creating: false,
       downloads: [], cancellingDl: null, dlDeleteData: false,
@@ -195,6 +196,15 @@ createApp({
       try { this.reloadMsg = (await this.api('/api/indexers/reload', {})).message; }
       catch (e) { this.error = 'Reload failed: ' + e.message; }
       finally { this.reloading = false; }
+    },
+    async recheckTrackers() {
+      this.rechecking = true; this.recheckMsg = null; this.error = null;
+      try {
+        const r = await this.api('/api/trackers/recheck', {});
+        this.trackers = r.trackers;
+        this.recheckMsg = r.rechecked + ' tracker' + (r.rechecked === 1 ? '' : 's') + ' reset and queued for an immediate poll.';
+      } catch (e) { this.error = 'Recheck failed: ' + e.message; }
+      finally { this.rechecking = false; }
     },
     async enableTracker(url) {
       try { this.trackers = await this.api('/api/trackers/enable', { url }); } catch (e) { this.error = 'Enable failed: ' + e.message; }

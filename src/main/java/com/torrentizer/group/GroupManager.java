@@ -876,6 +876,18 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         onTrackerHealth(url, snap);
     }
 
+    /** Resets every tracker (and the DHT) and makes all their hashes due now. Returns how many were reset. */
+    public int recheckAllTrackers() {
+        int n = polls.recheckAll();
+        for (PollManager.TrackerStatus s : polls.trackers()) onTrackerHealth(s.url(), s.health());
+        if (dht != null) {
+            dht.recheck(clock.getAsLong());
+            onTrackerHealth(DhtPoller.NAME, dht.health().snapshot(clock.getAsLong()));
+            n++;
+        }
+        return n;
+    }
+
     public List<Map<String, Object>> trackers() {
         List<Map<String, Object>> out = new ArrayList<>();
         if (dht != null) {

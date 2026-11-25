@@ -63,6 +63,13 @@ public final class TrackerPoller {
     /** Makes the poller re-evaluate its schedule now (after the tracker was re-enabled). */
     public void wake() { wake.release(); }
 
+    /** Makes every hash due at {@code now}, drops the tracker's interval floor and wakes the poller. */
+    public void recheck(long now) {
+        for (Entry e : entries.values()) e.nextDue = now;
+        floorUntil = 0;
+        wake.release();
+    }
+
     public boolean remove(String hash) {
         return entries.remove(hash) != null;
     }
