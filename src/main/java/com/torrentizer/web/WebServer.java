@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.torrentizer.auth.AuthService;
 import com.torrentizer.group.GroupManager;
 import com.torrentizer.model.SearchResult;
 import com.torrentizer.search.FileTypes;
@@ -20,7 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 
-/** REST API plus static files (classpath /static), no authentication. */
+/** REST API plus static files (classpath /static). The API is behind a login when an {@link AuthService} is set. */
 public class WebServer implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ObjectMapper LENIENT = new ObjectMapper().configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
@@ -30,6 +31,8 @@ public class WebServer implements AutoCloseable {
     private final GroupManager groups;
     private final EventBus events;
     private volatile JackettEngine jackett; // set after construction; null if Jackett is not wired
+    private volatile AuthService auth; // null = no login (tests)
+    static final String COOKIE = "torrentizer_session";
 
     private volatile com.torrentizer.ytdlp.YtDlp ytdlp;
     private volatile com.torrentizer.ytdlp.YtDlpDownloads ytdlpDownloads;
@@ -38,6 +41,10 @@ public class WebServer implements AutoCloseable {
     public void setYtDlp(com.torrentizer.ytdlp.YtDlp ytdlp, com.torrentizer.ytdlp.YtDlpDownloads downloads) {
         this.ytdlp = ytdlp;
         this.ytdlpDownloads = downloads;
+    }
+
+    public void setAuth(AuthService auth) {
+        this.auth = auth;
     }
 
     public void setJackett(JackettEngine jackett) {
@@ -73,7 +80,7 @@ public class WebServer implements AutoCloseable {
             String path = x.getRequestURI().getPath();
             String method = x.getRequestMethod();
             if (path.startsWith("/api/")) {
-                api(x, method, path);
+                if (gate(x, method, path)) api(x, method, path);
             } else if (method.equals("GET") || method.equals("HEAD")) {
                 staticFile(x, path);
             } else {
@@ -90,6 +97,81 @@ public class WebServer implements AutoCloseable {
         } finally {
             x.close();
         }
+    }
+
+    /**
+     * Login check for the API. Returns true when the request may go on. Public: /api/health and /api/auth/*. Everything else needs the
+     * session cookie; without it the answer is 401 and "setup": true tells the page that no account exists yet.
+     */
+    private boolean gate(HttpExchange x, String method, String path) throws IOException {
+        AuthService a = auth;
+        if (a == null) {
+            if (path.equals("/api/auth/status")) { json(x, 200, Map.of("enabled", false, "configured", true, "authenticated", true)); return false; }
+            return true;
+        }
+        if (path.equals("/api/health")) return true;
+        if (path.startsWith("/api/auth/")) { authApi(x, a, method, path); return false; }
+        if (a.valid(sessionToken(x))) return true;
+        json(x, 401, Map.of("error", "login required", "setup", !a.configured()));
+        return false;
+    }
+
+    /** GET /api/auth/status, POST /api/auth/setup {username, password} (only while no account exists), /login {username, password}, /logout. */
+    private void authApi(HttpExchange x, AuthService a, String method, String path) throws IOException {
+        boolean post = method.equals("POST");
+        switch (path) {
+            case "/api/auth/status" -> json(x, 200, Map.of("enabled", true, "configured", a.configured(), "authenticated", a.valid(sessionToken(x))));
+            case "/api/auth/setup" -> {
+                if (!post) { json(x, 405, Map.of("error", "use POST")); return; }
+                JsonNode b = body(x);
+                a.setup(b.path("username").asText(""), b.path("password").asText(""));
+                startSession(x, a.login(b.path("username").asText(""), b.path("password").asText(""), client(x)));
+                json(x, 200, Map.of("authenticated", true));
+            }
+            case "/api/auth/login" -> {
+                if (!post) { json(x, 405, Map.of("error", "use POST")); return; }
+                if (!a.configured()) throw new IllegalStateException("no account yet, set one up first");
+                JsonNode b = body(x);
+                try {
+                    startSession(x, a.login(b.path("username").asText(""), b.path("password").asText(""), client(x)));
+                    json(x, 200, Map.of("authenticated", true));
+                } catch (AuthService.Denied d) {
+                    if (d.retryAfterSec > 0) {
+                        x.getResponseHeaders().set("Retry-After", String.valueOf(d.retryAfterSec));
+                        json(x, 429, Map.of("error", "Too many attempts. Try again in " + d.retryAfterSec + " seconds."));
+                    } else json(x, 401, Map.of("error", d.getMessage()));
+                }
+            }
+            case "/api/auth/logout" -> {
+                if (!post) { json(x, 405, Map.of("error", "use POST")); return; }
+                x.getResponseHeaders().add("Set-Cookie", cookie("", 0, x));
+                json(x, 200, Map.of("authenticated", false));
+            }
+            default -> json(x, 404, Map.of("error", "not found"));
+        }
+    }
+
+    private static String client(HttpExchange x) {
+        return x.getRemoteAddress().getAddress().getHostAddress();
+    }
+
+    private static String sessionToken(HttpExchange x) {
+        for (String h : x.getRequestHeaders().getOrDefault("Cookie", List.of())) {
+            for (String part : h.split(";")) {
+                String t = part.trim();
+                if (t.startsWith(COOKIE + "=")) return t.substring(COOKIE.length() + 1);
+            }
+        }
+        return null;
+    }
+
+    private static void startSession(HttpExchange x, String token) {
+        x.getResponseHeaders().add("Set-Cookie", cookie(token, AuthService.SESSION_MS / 1000, x));
+    }
+
+    private static String cookie(String value, long maxAgeSec, HttpExchange x) {
+        boolean https = "https".equalsIgnoreCase(x.getRequestHeaders().getFirst("X-Forwarded-Proto"));
+        return COOKIE + "=" + value + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + maxAgeSec + (https ? "; Secure" : "");
     }
 
     private void api(HttpExchange x, String method, String path) throws Exception {

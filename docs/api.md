@@ -1,18 +1,38 @@
 # REST API
 
-The web UI uses this API, and you can use it for scripts. There is **no authentication**. All bodies are JSON (`Content-Type: application/json`) and all responses are JSON, except the event stream.
+The web UI uses this API, and you can use it for scripts. Everything under `/api/` except `/api/health` and `/api/auth/*` needs the login (see below). All bodies are JSON (`Content-Type: application/json`) and all responses are JSON, except the event stream.
 
 Errors are returned as `{"error": "message"}` with these status codes:
 
 | Status | Meaning |
 |---|---|
 | 400 | Invalid input (`IllegalArgumentException`), for example a bad setting value |
+| 401 | Not logged in. The body is `{"error":"login required","setup":true}` when no account exists yet |
 | 404 | Unknown path, group or candidate |
 | 405 | Wrong HTTP method (the message says `use POST`) |
 | 409 | Conflict with the current state |
+| 429 | Too many failed logins; see the `Retry-After` header |
 | 500 | Unexpected error |
 
 Static files (the UI) are served from `/`. Everything under `/api/` is the API.
+
+## Login
+
+The session is the `torrentizer_session` cookie (HttpOnly, SameSite=Strict, 30 days). For scripts, keep it with a cookie jar:
+
+```sh
+curl -c jar -H 'Content-Type: application/json' -d '{"username":"me","password":"..."}' http://localhost:8080/api/auth/login
+curl -b jar http://localhost:8080/api/groups
+```
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/auth/status` | | `{"enabled":true,"configured":bool,"authenticated":bool}` |
+| POST | `/api/auth/setup` | `{"username","password"}` | Creates the account (only while none exists, else 409) and signs in. The password needs 8 or more characters. |
+| POST | `/api/auth/login` | `{"username","password"}` | `{"authenticated":true}` and the cookie; 401 for wrong credentials, 429 after 5 failures |
+| POST | `/api/auth/logout` | `{}` | Clears the cookie |
+
+To remove the account, run the application with `--reset-password`.
 
 ## Health
 

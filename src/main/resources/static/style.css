@@ -70,6 +70,13 @@ header {
 .live::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--md-outline); }
 .live.on { background:var(--md-success-container); color:var(--md-on-success-container); border-color:transparent; }
 .live.on::before { background:var(--md-success); }
+.logout { height:28px; padding:0 12px; font-size:12px; }
+
+/* ---------- login / first-time setup ---------- */
+.login-wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px; box-sizing:border-box; }
+.login { width:100%; max-width:380px; display:flex; flex-direction:column; gap:16px; }
+.login h2 { font-size:16px; font-weight:500; margin:0; }
+.login p { margin:0; }
 
 nav { display:flex; gap:4px; overflow-x:auto; scrollbar-width:none; }
 nav::-webkit-scrollbar { display:none; }
@@ -120,17 +127,17 @@ label.inline {
   flex-direction:row; align-items:center; gap:6px; margin-right:16px; min-height:32px;
   font-size:14px; font-weight:400; color:var(--md-on-surface);
 }
-input[type=text], input[type=number], select {
+input[type=text], input[type=password], input[type=number], select {
   background:transparent; color:var(--md-on-surface); font:inherit; font-size:14px;
   height:40px; padding:0 12px; border:1px solid var(--md-outline); border-radius:4px; outline:none;
   transition:border-color .15s, box-shadow .15s;
 }
 select { padding-right:8px; background:var(--card); }
-input[type=text]:hover, input[type=number]:hover, select:hover { border-color:var(--md-on-surface); }
-input[type=text]:focus, input[type=number]:focus, select:focus {
+input[type=text]:hover, input[type=password]:hover, input[type=number]:hover, select:hover { border-color:var(--md-on-surface); }
+input[type=text]:focus, input[type=password]:focus, input[type=number]:focus, select:focus {
   border-color:var(--md-primary); box-shadow:inset 0 0 0 1px var(--md-primary);
 }
-input[type=text] { width:100%; }
+input[type=text], input[type=password] { width:100%; }
 input[type=number] { width:120px; }
 input[type=checkbox] { width:18px; height:18px; margin:0; accent-color:var(--md-primary); cursor:pointer; flex:none; }
 label small, small { color:var(--md-on-surface-variant); font-weight:400; font-size:12px; }

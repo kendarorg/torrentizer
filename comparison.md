@@ -4,6 +4,61 @@ Torrentizer does three things in one process: it **searches** many sources, **ve
 
 This page compares Torrentizer with the closest alternatives. It was compiled in November 2026 from the projects' public documentation and community guides. Projects change, so check the linked sources before relying on a detail. Corrections are welcome.
 
+## Where each tool sits
+
+The stages of getting a torrent, and which tool covers which. Torrentizer is the only one spanning find, verify and fetch.
+
+```mermaid
+flowchart LR
+    subgraph Find["1. Find"]
+        direction TB
+        JP["Jackett / Prowlarr<br/>(indexer proxies)"]
+        BM["bitmagnet<br/>(DHT crawler)"]
+        AB["autobrr / FlexGet<br/>(announces, RSS)"]
+    end
+    subgraph Decide["2. Decide"]
+        direction TB
+        SR["Sonarr / Radarr<br/>(library rules)"]
+        TZ["<b>Torrentizer</b><br/>live peer probe,<br/>content check, groups"]
+    end
+    subgraph Fetch["3. Fetch"]
+        direction TB
+        CL["qBittorrent / Transmission / aria2"]
+        ST["TorrServer / WebTorrent<br/>Stremio + debrid"]
+        TE["<b>Torrentizer engine</b><br/>racing, failover"]
+    end
+    JP --> SR
+    BM --> SR
+    AB --> SR
+    SR --> CL
+    JP --> TZ
+    TZ --> TE
+    JP --> ST
+    style TZ stroke-width:3px
+    style TE stroke-width:3px
+```
+
+## Typical setups
+
+Left: the common stack, where each box is a separate program with its own configuration. Right: Torrentizer, where the same steps run in one process.
+
+```mermaid
+flowchart TB
+    subgraph Stack["Typical stack"]
+        direction TB
+        A1["Prowlarr"] --> A2["Sonarr / Radarr"] --> A3["qBittorrent"]
+        A3 -. "stalled: manual or helper script" .-> A2
+    end
+    subgraph Torrentizer["Torrentizer"]
+        direction TB
+        B1["Search<br/>(Jackett + 9 built-in)"] --> B2["Group"]
+        B2 --> B3["Probe peers<br/>+ content check"]
+        B3 --> B4["Race two downloads"]
+        B4 --> B5["Verified file"]
+        B4 -. "stalled: next best source" .-> B3
+    end
+```
+
 ## The short version
 
 | Question | Closest tools | How Torrentizer differs |
@@ -37,7 +92,7 @@ This page compares Torrentizer with the closest alternatives. It was compiled in
 | Streams while downloading | No | n/a | n/a | n/a | n/a | Partial (sequential) | **Yes** | **Yes** | n/a |
 | Web UI | Yes | Yes | Yes | Yes | Yes | Yes | Client app | Yes | Yes |
 | Single process, no database server | Yes (SQLite) | Yes | Yes | Yes | No (needs PostgreSQL) | Yes | No | Yes | Yes |
-| Authentication | **No** | Yes | Yes | Yes | No | Yes | Yes | Optional | Yes |
+| Authentication | Yes (one account) | Yes | Yes | Yes | No | Yes | Yes | Optional | Yes |
 
 ## Tool by tool
 
@@ -118,7 +173,7 @@ Being honest about the trade-offs:
 - **Protocol coverage.** TCP only. No uTP, no holepunching, no BitTorrent v2. Mature clients cover all of these.
 - **Library management.** No metadata, quality profiles, calendars or renaming beyond the group name. Sonarr, Radarr and bitmagnet are far ahead.
 - **Streaming.** Files are available when they finish. Stremio stacks, TorrServer and WebTorrent play immediately.
-- **Security.** No authentication or TLS. Run it on a trusted network or behind a reverse proxy. Most alternatives offer at least a login.
+- **Security.** A single account with no roles or API keys, and no TLS of its own. Run it on a trusted network or behind a reverse proxy with HTTPS.
 - **Scale and maturity.** A younger project compared with tools that have large user bases and years of hardening.
 - **Private trackers.** Ratio tracking, freeleech awareness and IRC announce are the territory of autobrr, the \*arr apps and mature clients.
 - **Not a crawler.** Torrentizer finds only what existing indexes list. For content no index knows about, use a DHT crawler such as bitmagnet.

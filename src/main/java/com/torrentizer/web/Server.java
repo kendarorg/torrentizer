@@ -1,5 +1,6 @@
 package com.torrentizer.web;
 
+import com.torrentizer.auth.AuthService;
 import com.torrentizer.config.ServerConfig;
 import com.torrentizer.dht.MlDhtClient;
 import com.torrentizer.group.GroupManager;
@@ -20,8 +21,22 @@ import java.util.concurrent.CompletableFuture;
 public final class Server {
     private Server() {}
 
-    public static int run() throws Exception {
+    /** Removes the stored login. The next visit to the web UI asks for a new username and password. */
+    static int resetPassword(ServerConfig cfg) {
+        try (Db db = new Db(cfg.dataDir().resolve("torrentizer.db"), 1)) {
+            Store store = new Store(db);
+            boolean had = store.loadAuth().isPresent();
+            AuthService.reset(store);
+            System.out.println(had ? "The login was removed." : "There was no login set.");
+            System.out.println("Start the application and open the web UI to choose a new username and password.");
+            System.out.println("Do that soon: until then anybody who can reach the port can create the login.");
+        }
+        return 0;
+    }
+
+    public static int run(String... args) throws Exception {
         ServerConfig cfg = ServerConfig.load();
+        if (java.util.Arrays.asList(args).contains("--reset-password")) return resetPassword(cfg);
         Db db = new Db(cfg.dataDir().resolve("torrentizer.db"), 3);
         Store store = new Store(db);
         IndexerStats stats = new IndexerStats();
@@ -61,6 +76,8 @@ public final class Server {
         groups.startSweeper();
         WebServer web = new WebServer(cfg.port(), service, stats, groups, events);
         web.setJackett(jackett);
+        AuthService auth = new AuthService(store, System::currentTimeMillis);
+        web.setAuth(auth);
         int strays = com.torrentizer.ytdlp.YtDlpDownloads.killStrays();
         if (strays > 0) System.err.println("killed " + strays + " leftover yt-dlp process(es)");
         com.torrentizer.ytdlp.YtDlp ytdlp = new com.torrentizer.ytdlp.YtDlp(cfg.dataDir(), System.getenv("YTDLP_PATH"));
@@ -79,6 +96,7 @@ public final class Server {
         JackettManager jm = embedded;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> { if (jm != null) jm.stop(); web.close(); ytDownloads.close(); groups.close(); db.close(); }));
         System.err.println("Listening on port " + web.port() + " (Jackett: " + cfg.jackettUrl() + ")");
+        if (!auth.configured()) System.err.println("No login yet: open the web UI to choose a username and password.");
         Thread.currentThread().join();
         return 0;
     }

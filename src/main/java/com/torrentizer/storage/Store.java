@@ -323,6 +323,39 @@ public final class Store {
         });
     }
 
+    // ---- login credentials (a single account)
+
+    /** The stored account: PBKDF2 hash of the password plus the secret that signs session cookies. */
+    public record AuthRow(String username, byte[] salt, byte[] hash, int iterations, byte[] secret) {}
+
+    public java.util.Optional<AuthRow> loadAuth() {
+        return db.read(c -> {
+            try (var st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT username,salt,hash,iterations,secret FROM auth WHERE id=1")) {
+                return rs.next() ? java.util.Optional.of(new AuthRow(rs.getString(1), rs.getBytes(2), rs.getBytes(3), rs.getInt(4), rs.getBytes(5)))
+                        : java.util.Optional.<AuthRow>empty();
+            }
+        });
+    }
+
+    /** Stores the account only if there is none yet (also across processes). Returns false when one already exists. */
+    public boolean saveAuthIfAbsent(AuthRow r, long now) {
+        java.util.concurrent.atomic.AtomicBoolean inserted = new java.util.concurrent.atomic.AtomicBoolean();
+        db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT OR IGNORE INTO auth(id,username,salt,hash,iterations,secret,created_at) VALUES(1,?,?,?,?,?,?)")) {
+                ps.setString(1, r.username()); ps.setBytes(2, r.salt()); ps.setBytes(3, r.hash());
+                ps.setInt(4, r.iterations()); ps.setBytes(5, r.secret()); ps.setLong(6, now);
+                inserted.set(ps.executeUpdate() == 1);
+            }
+        }).join();
+        return inserted.get();
+    }
+
+    /** Removes the account; the next visit to the web UI asks for a new one. */
+    public void clearAuth() {
+        db.write(c -> { try (var st = c.createStatement()) { st.executeUpdate("DELETE FROM auth"); } }).join();
+    }
+
     // ---- download progress
 
     /** Saves the bitfield (wire order) of verified pieces of a download. */

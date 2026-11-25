@@ -57,6 +57,9 @@ public final class Db implements AutoCloseable {
               hash TEXT PRIMARY KEY, group_id TEXT NOT NULL, name TEXT, size_bytes INTEGER NOT NULL DEFAULT 0,
               path TEXT NOT NULL, completed_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS yt_downloads(id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS auth(
+              id INTEGER PRIMARY KEY CHECK(id = 1), username TEXT NOT NULL, salt BLOB NOT NULL, hash BLOB NOT NULL,
+              iterations INTEGER NOT NULL, secret BLOB NOT NULL, created_at INTEGER NOT NULL);
             """;
 
     private final String url;

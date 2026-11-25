@@ -10,10 +10,31 @@
 </head>
 <body>
 <div id="app">
+  <div class="login-wrap" v-if="auth.checked && !auth.ok">
+    <form class="card login" @submit.prevent="submitAuth">
+      <h1>Torrentizer</h1>
+      <h2>{{ auth.configured ? 'Sign in' : 'Create your login' }}</h2>
+      <p v-if="!auth.configured" class="muted">First start: choose the username and password for this installation. To change them later, run the application once with <code>--reset-password</code>.</p>
+      <label class="block">Username
+        <input type="text" v-model="authForm.username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required autofocus>
+      </label>
+      <label class="block">Password
+        <input type="password" v-model="authForm.password" :autocomplete="auth.configured ? 'current-password' : 'new-password'" required>
+        <small v-if="!auth.configured">At least 8 characters.</small>
+      </label>
+      <label class="block" v-if="!auth.configured">Repeat password
+        <input type="password" v-model="authForm.confirm" autocomplete="new-password" required>
+      </label>
+      <p v-if="authError" class="fail">{{ authError }}</p>
+      <button type="submit" :disabled="authBusy">{{ auth.configured ? 'Sign in' : 'Create login' }}</button>
+    </form>
+  </div>
+  <template v-else-if="auth.ok">
   <header>
     <div class="appbar">
       <h1>Torrentizer</h1>
       <span class="live" :class="{on: live}">{{ live ? 'live' : 'offline' }}</span>
+      <button v-if="auth.enabled" type="button" class="logout" @click="logout">Log out</button>
     </div>
     <nav>
       <button v-for="t in tabs" :key="t.id" :class="{active: tab===t.id || (t.id==='search' && tab==='groups')}" @click="tab=t.id"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="t.icon"/></svg><span v-if="t.id==='search' && loading" class="nav-dot"></span></span><span class="nav-label">{{ t.label }}</span></button>
@@ -628,6 +649,7 @@
       </div>
     </div>
   </div>
+  </template>
 </div>
 <script src="vendor/vue.global.prod.js"></script>
 <script src="app.js"></script>

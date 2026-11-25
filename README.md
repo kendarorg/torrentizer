@@ -4,7 +4,7 @@ A self-hosted, all-Java tool that finds torrents **that actually have reachable 
 
 Peer counts in search results are often wrong: they are stale, copied between sites, or include peers that nobody can reach. Torrentizer searches many sources, then verifies each candidate itself by polling trackers and the DHT and connecting to the peers. It downloads from the best verified source with a built-in BitTorrent engine. No external torrent client is used.
 
-It is built for an **outbound-only network**: no open ports and no inbound connections. Everything is discovered by polling. It is controlled from a browser and has no authentication, so run it on a trusted network.
+It is built for an **outbound-only network**: no open ports and no inbound connections. Everything is discovered by polling. It is controlled from a browser behind a username and password that you choose on first start. There is no TLS, so run it on a trusted network or behind a reverse proxy.
 
 > Torrentizer is a general-purpose BitTorrent tool. You are responsible for what you download and for complying with the laws that apply to you.
 
@@ -29,7 +29,7 @@ Most related tools cover only one part: indexer proxies (Jackett, Prowlarr), lib
 - **Download engine.** Rarest-first picking, endgame mode, piece hash verification, peer banning, uploading to connected peers, rate limits, and resume after restart.
 - **Racing.** Each group keeps two downloads running. The faster one gets priority, the other is throttled. The first to finish wins and the loser is deleted. A stalled download is replaced by the next best source.
 - **Video downloads** with yt-dlp and ffmpeg (search, format choice, playlists), managed from the same UI.
-- **Web UI.** Vue 3 with no build step, live updates through server-sent events, and a REST API.
+- **Web UI.** Vue 3 with no build step, live updates through server-sent events, and a REST API. Protected by a login.
 - **Zero-setup Jackett.** With no Jackett configured, a portable Jackett is downloaded and run locally. In Docker Compose it uses a dedicated Jackett container.
 
 ## Quick start
@@ -43,7 +43,7 @@ cp .env.example .env     # optional: edit paths, ports, tuning
 docker compose up -d --build
 ```
 
-Open <http://localhost:8080>.
+Open <http://localhost:8080> and choose your username and password (see [Login](#login)).
 
 Compose starts two services, plus a one-shot init container that writes the Jackett API key:
 
@@ -82,9 +82,25 @@ mvn -DskipTests package
 java -jar target/torrentizer-1.0.jar --serve
 ```
 
-Open <http://localhost:8080>. With no Jackett settings, the first start downloads a portable Jackett into `./.localJackett` and starts it on `127.0.0.1:9117`. Nothing outside that folder is installed. It runs on Windows, Linux and macOS.
+Open <http://localhost:8080> and choose your username and password (see [Login](#login)). With no Jackett settings, the first start downloads a portable Jackett into `./.localJackett` and starts it on `127.0.0.1:9117`. Nothing outside that folder is installed. It runs on Windows, Linux and macOS.
 
 By default state lives in `./data`, work in progress in `./downloads` and finished files in `./completed`, all relative to the working directory.
+
+## Login
+
+The first time you open the web UI it asks you to choose a username and password (at least 8 characters). Do this right after the first start: until an account exists, anybody who can reach the port can create it. After that every page and API call needs the login, and the session lasts 30 days in that browser. Use *Log out* in the top bar to end it.
+
+The password is stored only as a salted PBKDF2 hash in the database in the data folder.
+
+**Forgot the password?** Run the application once with `--reset-password`. It removes the stored login and exits. The next visit to the web UI asks for a new username and password, and all existing sessions stop working. It works while the application is running.
+
+```sh
+./run.sh --reset-password                                    # Linux, macOS, Git Bash
+.\run.ps1 --reset-password                                   # Windows PowerShell
+docker compose run --rm --no-deps torrentizer --reset-password   # Docker Compose
+```
+
+With Docker you can also run `docker exec <container> java -jar /app/torrentizer.jar --reset-password`, which is the way to do it from the Portainer console. Wrong passwords are throttled: five failures lock that address out for a minute.
 
 ## Using it
 
@@ -131,6 +147,21 @@ What it does:
 | `DROPPED` | Removed by you |
 | `FAILED` | Its download stalled or failed and was replaced |
 | `DOWNLOADED` | Its download completed and verified: it won the group |
+
+```mermaid
+stateDiagram-v2
+    [*] --> WATCHING
+    WATCHING --> ALIVE: peers seen
+    ALIVE --> READY: metadata, content check, confirmed seed
+    ALIVE --> REJECTED: content check failed
+    READY --> DOWNLOADED: download verified
+    READY --> FAILED: stalled or failed
+    WATCHING --> EXPIRED: watch window ran out
+    ALIVE --> EXPIRED: watch window ran out
+    WATCHING --> DROPPED: removed by you
+    ALIVE --> DROPPED: removed by you
+    READY --> DROPPED: removed by you
+```
 
 Candidates are ranked by confirmed seeds, then reachable peers, then metadata speed. Tracker scrape counts only break ties, because they include peers an outbound-only client can never reach.
 
@@ -186,7 +217,7 @@ Main dependencies: [mldht](https://github.com/the8472/mldht) (DHT), SQLite JDBC,
 ## Limitations
 
 - TCP peer connections only. There is no uTP, no holepunching and no BitTorrent v2 support yet.
-- No authentication or TLS. Put it behind a reverse proxy if it must be reachable beyond a trusted network.
+- One account only, and no TLS. Put it behind a reverse proxy with HTTPS if it must be reachable beyond a trusted network, because the password and session cookie travel in clear text otherwise.
 - Outbound-only means peers that are behind NAT and need to connect to you cannot be reached.
 
 ## License

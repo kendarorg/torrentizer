@@ -11,6 +11,7 @@ createApp({
         { id: 'settings', label: 'Settings', icon: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z' },
       ],
       tab: 'search',
+      auth: { checked: false, ok: false, enabled: true, configured: true }, authForm: { username: '', password: '', confirm: '' }, authBusy: false, authError: null,
       sub: 'settings', clean: { items: [], totalBytes: 0, videoBusy: false }, cleanSel: [], cleanBusy: false,
       subtabs: [{ id: 'settings', label: 'Settings' }, { id: 'trackers', label: 'Trackers' }, { id: 'indexers', label: 'Indexers' }, { id: 'ytdlp', label: 'yt-dlp' }, { id: 'cleanup', label: 'Cleanup' }],
       query: '',
@@ -104,11 +105,6 @@ createApp({
   async mounted() {
     this.restoreSearch();
     try { this.ytMinMinutes = JSON.parse(localStorage.getItem('torrentizer.ytMinMinutes') || '""'); } catch (_) { /* ignore */ }
-    try {
-      this.fileTypes = await this.api('/api/filetypes');
-    } catch (e) { this.error = 'Could not load file types: ' + e.message; }
-    this.connectEvents();
-    this.loadGroups();
     // Truncated text (ellipsis) shows its full content as a tooltip on hover.
     document.addEventListener('mouseover', e => {
       for (let el = e.target; el && el !== document.body; el = el.parentElement) {
@@ -125,6 +121,7 @@ createApp({
       else if (this.detail) this.detail = null;
       else if (this.openGroup) this.closeDetail();
     });
+    await this.checkAuth();
   },
   watch: {
     ytMinMinutes(v) { try { localStorage.setItem('torrentizer.ytMinMinutes', JSON.stringify(v)); } catch (_) { /* storage unavailable */ } },
@@ -143,6 +140,42 @@ createApp({
     },
   },
   methods: {
+    /** Asks whether this browser is signed in; shows the login (or first-time setup) page if not. */
+    async checkAuth() {
+      try {
+        const s = await (await fetch('/api/auth/status')).json();
+        this.auth = { checked: true, ok: !!s.authenticated, enabled: s.enabled !== false, configured: !!s.configured };
+      } catch (e) {
+        this.auth.checked = true; this.authError = 'Cannot reach the server: ' + e.message;
+      }
+      if (this.auth.ok) this.start();
+    },
+    async submitAuth() {
+      const f = this.authForm;
+      this.authError = null;
+      if (!this.auth.configured && f.password !== f.confirm) { this.authError = 'The passwords do not match.'; return; }
+      this.authBusy = true;
+      try {
+        await this.api(this.auth.configured ? '/api/auth/login' : '/api/auth/setup', { username: f.username, password: f.password });
+        this.authForm = { username: '', password: '', confirm: '' };
+        this.auth.ok = true; this.auth.configured = true;
+        this.start();
+      } catch (e) { this.authError = e.message; }
+      finally { this.authBusy = false; }
+    },
+    async logout() {
+      try { await this.api('/api/auth/logout', {}); } catch (_) { /* reload anyway */ }
+      try { localStorage.removeItem('torrentizer.search'); } catch (_) { /* storage unavailable */ }
+      location.reload();
+    },
+    /** Loads the data once signed in. */
+    async start() {
+      try {
+        this.fileTypes = await this.api('/api/filetypes');
+      } catch (e) { this.error = 'Could not load file types: ' + e.message; }
+      this.connectEvents();
+      this.loadGroups();
+    },
     connectEvents() {
       const es = new EventSource('/api/events');
       es.onopen = () => { this.live = true; this.refresh(); };
@@ -456,6 +489,7 @@ createApp({
       const res = await fetch(url, opts);
       let data = null;
       try { data = await res.json(); } catch (_) { /* non-JSON */ }
+      if (res.status === 401 && !url.startsWith('/api/auth/')) { location.reload(); throw new Error('Signed out'); }
       if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
       return data;
     },
