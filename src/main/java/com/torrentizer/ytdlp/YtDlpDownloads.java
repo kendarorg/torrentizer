@@ -21,7 +21,7 @@ public class YtDlpDownloads implements AutoCloseable {
         public volatile State state = State.QUEUED;
         public volatile double percent;
         public volatile long speedBps = 0, etaSec = -1;
-        public volatile String file, error, name;
+        public volatile String file, error, name, log;
         public final long createdAt = System.currentTimeMillis();
         volatile Process process;
         volatile boolean cancelRequested;
@@ -36,7 +36,7 @@ public class YtDlpDownloads implements AutoCloseable {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", id); m.put("url", url); m.put("title", title); m.put("state", state.name());
             m.put("percent", Math.round(percent * 10) / 10.0); m.put("speedBps", speedBps);
-            m.put("etaSec", etaSec < 0 ? null : etaSec); m.put("file", file); m.put("error", error); m.put("createdAt", createdAt);
+            m.put("etaSec", etaSec < 0 ? null : etaSec); m.put("file", file); m.put("error", error); m.put("log", log); m.put("createdAt", createdAt);
             return m;
         }
     }
@@ -168,7 +168,7 @@ public class YtDlpDownloads implements AutoCloseable {
             Process p = new ProcessBuilder(command(j)).redirectErrorStream(true).start();
             j.process = p;
             if (j.cancelRequested) kill(p);
-            StringBuilder tail = new StringBuilder();
+            java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<>();
             long lastPublish = 0;
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
@@ -181,14 +181,19 @@ public class YtDlpDownloads implements AutoCloseable {
                         if (now - lastPublish > 500) { publish(j); lastPublish = now; }
                         continue;
                     }
-                    if (line.startsWith("ERROR")) tail.setLength(0);
-                    if (tail.length() < 2000) tail.append(line).append('\n');
+                    if (tail.size() >= 60) tail.removeFirst();
+                    tail.add(line.length() > 500 ? line.substring(0, 500) + "…" : line);
                 }
             }
             int code = p.waitFor();
             if (j.cancelRequested) j.state = State.CANCELLED;
             else if (code == 0) { enforceName(j); j.state = State.DONE; j.percent = 100; j.speedBps = 0; j.etaSec = -1; }
-            else { j.state = State.FAILED; j.error = tail.toString().trim().lines().filter(s -> s.startsWith("ERROR")).findFirst().orElse("yt-dlp exited with code " + code); }
+            else {
+                j.state = State.FAILED;
+                j.error = tail.stream().filter(l -> l.startsWith("ERROR")).reduce((a, b) -> b).orElse("yt-dlp exited with code " + code);
+                j.log = String.join("\n", tail);
+                System.err.println("yt-dlp failed (exit " + code + ") for " + j.url + ":\n" + j.log);
+            }
         } catch (IOException e) {
             j.state = State.FAILED; j.error = String.valueOf(e.getMessage());
         } catch (InterruptedException e) {
@@ -219,7 +224,7 @@ public class YtDlpDownloads implements AutoCloseable {
         try { ytdlp.ffmpeg().ensure(); } catch (IOException e) { System.err.println("ffmpeg unavailable, merging formats may fail: " + e.getMessage()); }
         if (ytdlp.ffmpeg().location() != null) { c.add("--ffmpeg-location"); c.add(ytdlp.ffmpeg().location()); }
         if (j.format != null) { c.add("-f"); c.add(j.format); }
-        c.addAll(List.of("--no-playlist", "--newline", "--progress", "--no-simulate", "--no-colors",
+        c.addAll(List.of("--merge-output-format", "mkv", "--no-playlist", "--newline", "--progress", "--no-simulate", "--no-colors",
                 "-P", "home:" + outDir(), "-P", "temp:" + tempDir,
                 "-o", j.name != null ? j.name.replace("%", "%%") + ".%(ext)s" : "%(title).150B [%(id)s].%(ext)s",
                 "--progress-template", "download:TZPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s",

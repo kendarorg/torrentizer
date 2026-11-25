@@ -279,7 +279,7 @@
           </div>
         </div>
         <div class="item" v-for="d in ytActive" :key="'yt'+d.id">
-          <div class="item-title"><input type="checkbox" :value="'yt:'+d.id" v-model="selDownloads"> {{ d.title }}</div>
+          <div class="item-title"><input type="checkbox" :value="'yt:'+d.id" v-model="selDownloads"> <a :href="d.url" target="_blank" rel="noopener" :title="d.url">{{ d.title }}</a></div>
           <div class="item-line">
             <span class="item-info">
               <span class="badge" :class="d.state">{{ d.state }}</span>
@@ -289,6 +289,7 @@
               <span v-if="d.state === 'RUNNING'">{{ fmtSpeed(d.speedBps) }}</span>
               <span v-if="d.etaSec != null && d.state === 'RUNNING'" class="muted">ETA {{ fmtEta(d.etaSec) }}</span>
               <span v-if="d.error" class="fail">{{ d.error }}</span>
+              <details v-if="d.log" style="flex:1 1 100%"><summary class="muted">yt-dlp output</summary><pre style="white-space:pre-wrap;font-size:.8em;max-height:16rem;overflow:auto">{{ d.log }}</pre></details>
             </span>
             <span class="actions"><button class="link danger" @click="askDelete('download', ['yt:'+d.id])">Delete</button></span>
           </div>
@@ -328,7 +329,7 @@
           <div class="item-line">
             <span class="item-info">
               <span class="badge">video</span>
-              <small class="muted">{{ d.title }}</small>
+              <small><a class="muted" :href="d.url" target="_blank" rel="noopener" :title="d.url">{{ d.title }}</a></small>
             </span>
             <span class="actions"><button class="link" @click="startRename('y'+d.id, baseName(d.file))">Rename</button></span>
           </div>
