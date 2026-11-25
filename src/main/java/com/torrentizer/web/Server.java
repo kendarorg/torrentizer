@@ -69,6 +69,11 @@ public final class Server {
         for (java.nio.file.Path d : new java.nio.file.Path[] {cfg.dataDir(), cfg.downloadDir().resolve("yt-dlp")}) {
             try { java.nio.file.Files.createDirectories(d); } catch (java.io.IOException e) { System.err.println("could not create folder " + d + ": " + e.getMessage()); }
         }
+        ytDownloads.restore(new com.torrentizer.ytdlp.YtDlpDownloads.Persist() {
+            @Override public void save(String id, long createdAt, String json) { store.saveYt(id, createdAt, json); }
+            @Override public void delete(String id) { store.deleteYt(id); }
+            @Override public java.util.List<String> load() { return store.loadYt(); }
+        });
         web.setYtDlp(ytdlp, ytDownloads);
         web.start();
         JackettManager jm = embedded;

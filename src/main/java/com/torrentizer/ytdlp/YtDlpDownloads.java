@@ -15,20 +15,23 @@ public class YtDlpDownloads implements AutoCloseable {
     public enum State { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
 
     public static final class Job {
-        public final String id = UUID.randomUUID().toString();
+        public final String id;
         public final String url, format;
         public volatile String title;
         public volatile State state = State.QUEUED;
         public volatile double percent;
         public volatile long speedBps = 0, etaSec = -1;
         public volatile String file, error, name, log;
-        public final long createdAt = System.currentTimeMillis();
+        public final long createdAt;
         volatile Process process;
         volatile boolean cancelRequested;
 
         public Job(String url, String title) { this(url, title, null); }
 
-        public Job(String url, String title, String format) {
+        public Job(String url, String title, String format) { this(UUID.randomUUID().toString(), System.currentTimeMillis(), url, title, format); }
+
+        public Job(String id, long createdAt, String url, String title, String format) {
+            this.id = id; this.createdAt = createdAt;
             this.format = format == null || format.isBlank() ? null : format.trim();
             this.url = url; this.title = title == null || title.isBlank() ? url : title; }
 
@@ -40,6 +43,17 @@ public class YtDlpDownloads implements AutoCloseable {
             return m;
         }
     }
+
+    /** Where the list of downloads is kept between runs. */
+    public interface Persist {
+        void save(String id, long createdAt, String json);
+        void delete(String id);
+        List<String> load();
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+    private volatile Persist persist;
+    private volatile boolean closing;
 
     private final YtDlp ytdlp;
     private final java.util.function.Supplier<Path> outDirSupplier;
@@ -69,6 +83,47 @@ public class YtDlpDownloads implements AutoCloseable {
         return n[0];
     }
 
+    /**
+     * Keeps the list in {@code p} from now on and restores what it holds: finished, failed and cancelled downloads stay as they were,
+     * ones that were queued or running when the server stopped start again from the beginning.
+     */
+    public void restore(Persist p) {
+        this.persist = p;
+        List<Job> restart = new ArrayList<>();
+        for (String json : p.load()) {
+            try {
+                com.fasterxml.jackson.databind.JsonNode n = JSON.readTree(json);
+                Job j = new Job(n.path("id").asText(), n.path("createdAt").asLong(System.currentTimeMillis()), n.path("url").asText(),
+                        n.path("title").asText(null), n.path("format").asText(null));
+                j.name = n.path("name").asText(null);
+                j.file = n.path("file").asText(null); j.error = n.path("error").asText(null); j.log = n.path("log").asText(null);
+                State st = State.valueOf(n.path("state").asText("FAILED"));
+                if (st == State.QUEUED || st == State.RUNNING) { st = State.QUEUED; restart.add(j); }
+                else if (st == State.DONE) j.percent = 100;
+                j.state = st;
+                jobs.put(j.id, j);
+            } catch (RuntimeException | java.io.IOException e) { System.err.println("could not restore a video download: " + e.getMessage()); }
+        }
+        restart.sort(Comparator.comparingLong(j -> j.createdAt));
+        for (Job j : restart) pool.execute(() -> run(j));
+    }
+
+    private void persist(Job j) {
+        Persist p = persist;
+        if (p == null || closing || !jobs.containsKey(j.id)) return;
+        try {
+            var n = JSON.createObjectNode();
+            n.put("id", j.id); n.put("createdAt", j.createdAt); n.put("url", j.url); n.put("title", j.title); n.put("format", j.format);
+            n.put("name", j.name); n.put("state", j.state.name()); n.put("file", j.file); n.put("error", j.error); n.put("log", j.log);
+            p.save(j.id, j.createdAt, JSON.writeValueAsString(n));
+        } catch (Exception e) { System.err.println("could not save a video download: " + e.getMessage()); }
+    }
+
+    private void forget(String id) {
+        Persist p = persist;
+        if (p != null) try { p.delete(id); } catch (RuntimeException e) { System.err.println("could not forget a video download: " + e.getMessage()); }
+    }
+
     public Path tempDir() { return tempDir; }
 
     /** True while a download is queued or running. */
@@ -89,6 +144,7 @@ public class YtDlpDownloads implements AutoCloseable {
         j.name = n.isEmpty() || n.equals(".") || n.equals("..") ? null : n;
         if (j.name != null) j.title = j.name;
         jobs.put(j.id, j);
+        persist(j);
         publish(j);
         pool.execute(() -> run(j));
         return j;
@@ -113,6 +169,7 @@ public class YtDlpDownloads implements AutoCloseable {
             }
         } catch (java.io.IOException e) { throw new IllegalStateException("could not rename: " + e.getMessage()); }
         j.file = to.toString();
+        persist(j);
         publish(j);
         return j;
     }
@@ -122,7 +179,7 @@ public class YtDlpDownloads implements AutoCloseable {
         if (j == null) throw new NoSuchElementException("no such download");
         j.cancelRequested = true;
         kill(j.process);
-        if (j.state == State.QUEUED || j.state == State.RUNNING) { j.state = State.CANCELLED; j.speedBps = 0; j.etaSec = -1; publish(j); }
+        if (j.state == State.QUEUED || j.state == State.RUNNING) { j.state = State.CANCELLED; j.speedBps = 0; j.etaSec = -1; persist(j); publish(j); }
     }
 
     /** Stops yt-dlp together with its children (ffmpeg, or the real process behind a launcher), which would otherwise keep the pipe open. */
@@ -140,6 +197,7 @@ public class YtDlpDownloads implements AutoCloseable {
             if (j == null) { failed.put(id, "no such download"); continue; }
             cancel(id);
             jobs.remove(id);
+            forget(id);
             if (deleteData && j.file != null) {
                 try { Files.deleteIfExists(Path.of(j.file)); } catch (IOException | RuntimeException e) { failed.put(id, "could not delete " + j.file + ": " + e.getMessage()); }
             }
@@ -151,7 +209,7 @@ public class YtDlpDownloads implements AutoCloseable {
     public int clearFinished() {
         int n = 0;
         for (Job j : List.copyOf(jobs.values())) {
-            if (j.state == State.DONE || j.state == State.FAILED || j.state == State.CANCELLED) { jobs.remove(j.id); n++; }
+            if (j.state == State.DONE || j.state == State.FAILED || j.state == State.CANCELLED) { jobs.remove(j.id); forget(j.id); n++; }
         }
         return n;
     }
@@ -173,7 +231,7 @@ public class YtDlpDownloads implements AutoCloseable {
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = r.readLine()) != null) {
-                    if (line.startsWith("TZTITLE:")) { String t = line.substring(8).trim(); if (!t.isEmpty() && t.equals(j.url)) { /* keep */ } else if (!t.isEmpty() && j.title.equals(j.url)) { j.title = t; publish(j); } continue; }
+                    if (line.startsWith("TZTITLE:")) { String t = line.substring(8).trim(); if (!t.isEmpty() && t.equals(j.url)) { /* keep */ } else if (!t.isEmpty() && j.title.equals(j.url)) { j.title = t; persist(j); publish(j); } continue; }
                     if (line.startsWith("TZFILE:")) { j.file = line.substring(7).trim(); continue; }
                     if (line.startsWith("TZPROG ")) {
                         parseProgress(j, line);
@@ -199,6 +257,7 @@ public class YtDlpDownloads implements AutoCloseable {
         } catch (InterruptedException e) {
             j.state = State.CANCELLED; Thread.currentThread().interrupt();
         } finally {
+            persist(j);
             publish(j);
         }
     }
@@ -250,6 +309,7 @@ public class YtDlpDownloads implements AutoCloseable {
 
     @Override
     public void close() {
+        closing = true; // downloads interrupted by shutdown stay queued/running in the saved list and restart next time
         for (Job j : jobs.values()) { j.cancelRequested = true; Process p = j.process; kill(p); }
         pool.shutdownNow();
     }

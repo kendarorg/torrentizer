@@ -268,6 +268,33 @@ public final class Store {
 
     // ---- settings
 
+    // ---- video (yt-dlp) downloads, kept as one JSON document each
+
+    public CompletableFuture<Void> saveYt(String id, long createdAt, String json) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("INSERT OR REPLACE INTO yt_downloads(id,created_at,data) VALUES(?,?,?)")) {
+                ps.setString(1, id); ps.setLong(2, createdAt); ps.setString(3, json);
+                ps.executeUpdate();
+            }
+        });
+    }
+
+    public CompletableFuture<Void> deleteYt(String id) {
+        return db.write(c -> {
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM yt_downloads WHERE id=?")) { ps.setString(1, id); ps.executeUpdate(); }
+        });
+    }
+
+    public List<String> loadYt() {
+        return db.read(c -> {
+            List<String> out = new ArrayList<>();
+            try (var st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT data FROM yt_downloads ORDER BY created_at")) {
+                while (rs.next()) out.add(rs.getString(1));
+            }
+            return out;
+        });
+    }
+
     public Map<String, String> loadSettings() {
         return db.read(c -> {
             Map<String, String> out = new LinkedHashMap<>();
