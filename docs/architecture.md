@@ -2,16 +2,18 @@
 
 Torrentizer is one Java 21 process, optionally next to a Jackett process or container. It exposes a REST API, serves the UI as static files, and keeps its state in SQLite.
 
-```
- browser ──HTTP/SSE──▶ WebServer ──▶ GroupManager ◀── events ── EventBus ──▶ browser
-                          │              │  │  │
-                 SearchService           │  │  └──▶ RaceManager ──▶ DownloadEngine ──▶ peers
-                  │       │              │  │
-          Jackett + 9 sources            │  └──▶ ProbeEngine ──▶ PeerProbe ──▶ peers
-                                         │
-                         PollManager (one TrackerPoller per tracker) + DhtPoller
-                                         │
-                                       Store ──▶ Db (SQLite, one writer thread)
+```mermaid
+flowchart LR
+    browser1([browser]) -- HTTP/SSE --> WebServer
+    WebServer --> SearchService
+    SearchService --> Sources["Jackett + 9 sources"]
+    WebServer --> GroupManager
+    GroupManager -- events --> EventBus
+    EventBus -- SSE --> browser2([browser])
+    GroupManager --> RaceManager --> DownloadEngine --> peers1([peers])
+    GroupManager --> ProbeEngine --> PeerProbe --> peers2([peers])
+    GroupManager --> Pollers["PollManager (one TrackerPoller per tracker) + DhtPoller"]
+    GroupManager --> Store --> Db["Db (SQLite, one writer thread)"]
 ```
 
 The entry point is `com.torrentizer.web.Server`, which wires everything together from `ServerConfig`.
