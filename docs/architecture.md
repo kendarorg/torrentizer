@@ -151,4 +151,3 @@ When no external Jackett is configured, `JackettManager` downloads the portable 
 - **Outbound only.** There is no listening socket for peers. Discovery is by polling trackers and the DHT.
 - **Scrape counts are advisory.** They decide what to probe first and never the final choice, because they include peers an outbound-only client can never reach.
 - **No trust in the sources.** Sizes, categories and seeders from indexers are re-checked against the real metadata.
-- **Original plan:** see [PLAN.md](../PLAN.md). The code has grown beyond it (video downloads, the finished list, cleanup, adaptive limits).

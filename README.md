@@ -201,7 +201,6 @@ The most important ones:
 - [docs/configuration.md](docs/configuration.md): every setting, environment variable and config file key
 - [docs/architecture.md](docs/architecture.md): how it works internally
 - [docs/api.md](docs/api.md): REST API and event stream
-- [PLAN.md](PLAN.md): the original design plan and milestones
 
 ## Development
 
