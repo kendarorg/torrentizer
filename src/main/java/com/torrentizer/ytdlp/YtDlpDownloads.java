@@ -24,6 +24,9 @@ public class YtDlpDownloads implements AutoCloseable {
         public volatile String file, error, name, log;
         public final long createdAt;
         volatile Process process;
+        volatile java.io.Closeable stream;
+        /** True for a plain http(s)/ftp file fetched by this class instead of yt-dlp. */
+        public volatile boolean direct;
         volatile boolean cancelRequested;
 
         public Job(String url, String title) { this(url, title, null); }
@@ -96,6 +99,7 @@ public class YtDlpDownloads implements AutoCloseable {
                 Job j = new Job(n.path("id").asText(), n.path("createdAt").asLong(System.currentTimeMillis()), n.path("url").asText(),
                         n.path("title").asText(null), n.path("format").asText(null));
                 j.name = n.path("name").asText(null);
+                j.direct = n.path("direct").asBoolean(false);
                 j.file = n.path("file").asText(null); j.error = n.path("error").asText(null); j.log = n.path("log").asText(null);
                 State st = State.valueOf(n.path("state").asText("FAILED"));
                 if (st == State.QUEUED || st == State.RUNNING) { st = State.QUEUED; restart.add(j); }
@@ -114,7 +118,7 @@ public class YtDlpDownloads implements AutoCloseable {
         try {
             var n = JSON.createObjectNode();
             n.put("id", j.id); n.put("createdAt", j.createdAt); n.put("url", j.url); n.put("title", j.title); n.put("format", j.format);
-            n.put("name", j.name); n.put("state", j.state.name()); n.put("file", j.file); n.put("error", j.error); n.put("log", j.log);
+            n.put("name", j.name); n.put("direct", j.direct); n.put("state", j.state.name()); n.put("file", j.file); n.put("error", j.error); n.put("log", j.log);
             p.save(j.id, j.createdAt, JSON.writeValueAsString(n));
         } catch (Exception e) { System.err.println("could not save a video download: " + e.getMessage()); }
     }
@@ -140,6 +144,21 @@ public class YtDlpDownloads implements AutoCloseable {
     public Job add(String url, String title, String format, String name) {
         if (url == null || !url.matches("(?i)https?://.+")) throw new IllegalArgumentException("an http(s) URL is required");
         Job j = new Job(url, title, format);
+        String n = name == null ? "" : name.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "").trim();
+        j.name = n.isEmpty() || n.equals(".") || n.equals("..") ? null : n;
+        if (j.name != null) j.title = j.name;
+        jobs.put(j.id, j);
+        persist(j);
+        publish(j);
+        pool.execute(() -> run(j));
+        return j;
+    }
+
+    /** A plain file link (http, https or ftp), downloaded as it is; name, when not blank, replaces the file name without its extension. */
+    public Job addDirect(String url, String name) {
+        if (url == null || !url.matches("(?i)(https?|ftp)://.+")) throw new IllegalArgumentException("an http, https or ftp URL is required");
+        Job j = new Job(url, null, null);
+        j.direct = true;
         String n = name == null ? "" : name.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "").trim();
         j.name = n.isEmpty() || n.equals(".") || n.equals("..") ? null : n;
         if (j.name != null) j.title = j.name;
@@ -179,6 +198,7 @@ public class YtDlpDownloads implements AutoCloseable {
         if (j == null) throw new NoSuchElementException("no such download");
         j.cancelRequested = true;
         kill(j.process);
+        closeQuietly(j.stream);
         if (j.state == State.QUEUED || j.state == State.RUNNING) { j.state = State.CANCELLED; j.speedBps = 0; j.etaSec = -1; persist(j); publish(j); }
     }
 
@@ -223,6 +243,7 @@ public class YtDlpDownloads implements AutoCloseable {
         try {
             Files.createDirectories(outDir());
             Files.createDirectories(tempDir);
+            if (j.direct) { runDirect(j); return; }
             Process p = new ProcessBuilder(command(j)).redirectErrorStream(true).start();
             j.process = p;
             if (j.cancelRequested) kill(p);
@@ -260,6 +281,90 @@ public class YtDlpDownloads implements AutoCloseable {
             persist(j);
             publish(j);
         }
+    }
+
+    private static void closeQuietly(java.io.Closeable c) {
+        if (c != null) try { c.close(); } catch (IOException ignored) { /* already closed */ }
+    }
+
+    /** Downloads the link as a plain file into a temporary .part file, then moves it to the output folder. */
+    private void runDirect(Job j) throws IOException, InterruptedException {
+        Path part = tempDir.resolve(j.id + ".part");
+        boolean ok = false;
+        try {
+            java.io.InputStream in;
+            long total;
+            String disposition = null, finalPath;
+            if (j.url.regionMatches(true, 0, "ftp", 0, 3)) {
+                java.net.URLConnection c = java.net.URI.create(j.url).toURL().openConnection();
+                c.setConnectTimeout(30_000); c.setReadTimeout(60_000);
+                in = c.getInputStream();
+                total = c.getContentLengthLong();
+                finalPath = java.net.URI.create(j.url).getPath();
+            } else {
+                var client = java.net.http.HttpClient.newBuilder().followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
+                        .connectTimeout(java.time.Duration.ofSeconds(30)).build();
+                var resp = client.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(j.url)).header("User-Agent", "Mozilla/5.0").GET().build(),
+                        java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+                if (resp.statusCode() / 100 != 2) { resp.body().close(); throw new IOException("HTTP " + resp.statusCode()); }
+                in = resp.body();
+                total = resp.headers().firstValueAsLong("Content-Length").orElse(-1);
+                disposition = resp.headers().firstValue("Content-Disposition").orElse(null);
+                finalPath = resp.uri().getPath();
+            }
+            j.stream = in;
+            long done = 0, lastBytes = 0, lastAt = System.currentTimeMillis();
+            try (in; java.io.OutputStream out = Files.newOutputStream(part)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while (!j.cancelRequested && (n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    done += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastAt >= 500) {
+                        j.speedBps = (done - lastBytes) * 1000 / (now - lastAt);
+                        if (total > 0) { j.percent = 100.0 * done / total; j.etaSec = j.speedBps > 0 ? (total - done) / j.speedBps : -1; }
+                        lastBytes = done; lastAt = now;
+                        publish(j);
+                    }
+                }
+            } catch (IOException e) {
+                if (!j.cancelRequested) throw e;
+            }
+            if (j.cancelRequested) { j.state = State.CANCELLED; j.speedBps = 0; j.etaSec = -1; return; }
+            String fn = fileName(disposition, finalPath);
+            int dot = fn.lastIndexOf('.');
+            String ext = dot > 0 ? fn.substring(dot) : "";
+            String base = j.name != null ? j.name : dot > 0 ? fn.substring(0, dot) : fn;
+            Path to = outDir().resolve(base + ext);
+            for (int i = 2; Files.exists(to); i++) to = outDir().resolve(base + " (" + i + ")" + ext);
+            Files.move(part, to);
+            ok = true;
+            j.file = to.toString();
+            if (j.title.equals(j.url) || j.name == null) j.title = to.getFileName().toString();
+            j.state = State.DONE; j.percent = 100; j.speedBps = 0; j.etaSec = -1;
+        } catch (IOException e) {
+            if (j.cancelRequested) { j.state = State.CANCELLED; return; }
+            throw e;
+        } finally {
+            j.stream = null;
+            if (!ok) try { Files.deleteIfExists(part); } catch (IOException ignored) { /* best effort */ }
+        }
+    }
+
+    /** The file name from Content-Disposition, else the last segment of the URL path, else "download"; illegal characters removed. */
+    static String fileName(String disposition, String path) {
+        String n = null;
+        if (disposition != null) {
+            var m = java.util.regex.Pattern.compile("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(disposition);
+            if (m.find()) n = java.net.URLDecoder.decode(m.group(1).trim(), StandardCharsets.UTF_8);
+        }
+        if (n == null && path != null) {
+            String seg = path.substring(path.lastIndexOf('/') + 1);
+            if (!seg.isEmpty()) n = java.net.URLDecoder.decode(seg.replace("+", "%2B"), StandardCharsets.UTF_8);
+        }
+        if (n != null) n = n.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "").trim();
+        return n == null || n.isEmpty() || n.equals(".") || n.equals("..") ? "download" : n;
     }
 
     /** yt-dlp may add format ids or other decorations (e.g. "name.f137.mp4"); a name the user set must stay exactly as typed. */

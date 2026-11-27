@@ -20,9 +20,7 @@ import com.torrentizer.util.InfoHash;
 
 import java.net.InetSocketAddress;
 import java.util.*;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
@@ -47,6 +45,7 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
     /** Live candidates by hash: a hash is watched for one group at a time. */
     private final Map<String, Group> liveHashes = new HashMap<>();
     private final PollManager polls;
+    private final Function<String, TrackerClient> scrapeClients;
     private final ProbeEngine probes;
     private final DownloadEngine downloads;
     private final RaceManager races;
@@ -82,7 +81,8 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         ensureDirs();
         Map<String, TrackerHealth.Snapshot> persistedHealth = new HashMap<>(store.loadTrackerHealth());
         TrackerHealth.Snapshot dhtHealth = persistedHealth.remove(DhtPoller.NAME);
-        this.polls = new PollManager(clients == null ? PollManager.defaultClients(() -> settings) : clients, () -> settings, this, persistedHealth, random, startPollers);
+        this.scrapeClients = clients == null ? PollManager.defaultClients(() -> settings) : clients;
+        this.polls = new PollManager(scrapeClients, () -> settings, this, persistedHealth, random, startPollers);
         this.probes = new ProbeEngine(() -> probeSettings, this, clock, startPollers);
         probes.budget().configure(adaptiveSettings.policy(), probeSettings.globalConnections());
         probes.onLimitChange(() -> events.accept("connections", connections()));
@@ -130,6 +130,8 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             try { sweep(clock.getAsLong()); } catch (RuntimeException e) { System.err.println("sweep failed: " + e); }
         }, 30, 30, TimeUnit.SECONDS);
     }
+
+    public Store store() { return store; }
 
     public PollManager polls() { return polls; }
 
@@ -632,7 +634,9 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
      * watched get a fresh watch window and a fresh probe. Candidates that are ready or downloading are left alone, and so are hashes
      * that another group is already watching. Returns how many were rechecked.
      */
-    public int recheck(String groupId) {
+    public int recheck(String groupId) { return recheck(groupId, h -> true); }
+
+    private int recheck(String groupId, java.util.function.Predicate<String> only) {
         long now = clock.getAsLong();
         Group g;
         int n = 0;
@@ -640,7 +644,7 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             g = group(groupId);
             if (g.state != GroupState.ACTIVE && g.state != GroupState.NO_WORKING_SOURCE) throw new IllegalStateException("group is " + g.state.name().toLowerCase(Locale.ROOT));
             for (Candidate c : List.copyOf(g.candidates.values())) {
-                if (c.state == CandidateState.DOWNLOADED || c.state == CandidateState.READY) continue;
+                if (c.state == CandidateState.DOWNLOADED || c.state == CandidateState.READY || !only.test(c.hash)) continue;
                 Group other = liveHashes.get(c.hash);
                 if (other != null && other != g) continue;
                 if (c.state.live()) { polls.remove(c.hash); if (dht != null) dht.remove(c.hash); probes.remove(c.hash); }
@@ -657,6 +661,112 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         }
         events.accept("group", summary(g));
         return n;
+    }
+
+    /** Most names searched per update, and how many searches run at once. */
+    private static final int UPDATE_MAX_NAMES = 10, UPDATE_PARALLEL = 4;
+
+    /**
+     * Starts a background update of the group and returns at once; the group shows as updating until it ends. Step 1 scrapes every known
+     * tracker (and the trackers listed by the candidates) in parallel for the hashes the group already has, and rechecks the ones that
+     * answer alive. Step 2 searches the exact name (as a quoted phrase) of each downloaded or downloading item, or of every candidate
+     * when none was downloaded, under the group's own filters, and adds the hashes the group does not have yet.
+     * @throws IllegalStateException if the group is not active or is already updating.
+     */
+    public void update(String groupId, Function<SearchService.Request, List<SearchResult>> searcher) {
+        Group g;
+        List<String> hashes = new ArrayList<>(), trackerUrls = new ArrayList<>(), names;
+        synchronized (lock) {
+            g = group(groupId);
+            if (g.state != GroupState.ACTIVE && g.state != GroupState.NO_WORKING_SOURCE) throw new IllegalStateException("group is " + g.state.name().toLowerCase(Locale.ROOT));
+            if (g.updating) throw new IllegalStateException("group is already updating");
+            g.updating = true;
+            Set<String> tr = new LinkedHashSet<>();
+            Set<String> chosen = new LinkedHashSet<>(), every = new LinkedHashSet<>();
+            for (Candidate c : g.candidates.values()) {
+                hashes.add(c.hash);
+                tr.addAll(c.trackers);
+                if (c.name == null || c.name.isBlank()) continue;
+                every.add(c.name.trim());
+                if (c.state == CandidateState.DOWNLOADED || races.priorityOf(c.hash) != null) chosen.add(c.name.trim());
+            }
+            for (PollManager.TrackerStatus t : polls.trackers()) if (t.health().state() != TrackerHealth.State.DISABLED) tr.add(t.url());
+            trackerUrls.addAll(tr);
+            names = new ArrayList<>(chosen.isEmpty() ? every : chosen);
+        }
+        if (names.size() > UPDATE_MAX_NAMES) names = names.subList(0, UPDATE_MAX_NAMES);
+        List<String> searchNames = names;
+        events.accept("group", summary(g));
+        Thread t = new Thread(() -> runUpdate(g, hashes, trackerUrls, searchNames, searcher), "group-update-" + g.id);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void runUpdate(Group g, List<String> hashes, List<String> trackerUrls, List<String> names, Function<SearchService.Request, List<SearchResult>> searcher) {
+        long now = clock.getAsLong();
+        try {
+            Set<String> alive = scrapeAlive(hashes, trackerUrls);
+            int revived = alive.isEmpty() ? 0 : recheck(g.id, alive::contains);
+            Map<String, SearchResult> found = new ConcurrentHashMap<>();
+            Semaphore gate = new Semaphore(UPDATE_PARALLEL);
+            int failedSearches = 0;
+            try (ExecutorService ex = Executors.newVirtualThreadPerTaskExecutor()) {
+                List<Future<?>> fs = new ArrayList<>();
+                for (String name : names) fs.add(ex.submit(() -> {
+                    gate.acquire();
+                    try {
+                        for (SearchResult r : searcher.apply(new SearchService.Request("\"" + name.replace("\"", " ") + "\"", g.fileTypes, g.minSize, g.maxSize))) {
+                            String h = InfoHash.normalize(r.infoHash());
+                            if (h == null) h = InfoHash.fromMagnet(r.magnet());
+                            if (h != null) found.putIfAbsent(h, r);
+                        }
+                    } finally { gate.release(); }
+                    return null;
+                }));
+                for (Future<?> f : fs) {
+                    try { f.get(); } catch (ExecutionException | InterruptedException e) { failedSearches++; System.err.println("group update search failed: " + e); }
+                }
+            }
+            List<SearchResult> fresh = new ArrayList<>();
+            synchronized (lock) { for (var e : found.entrySet()) if (!g.candidates.containsKey(e.getKey())) fresh.add(e.getValue()); }
+            int added = 0;
+            if (!fresh.isEmpty() && (g.state == GroupState.ACTIVE || g.state == GroupState.NO_WORKING_SOURCE)) {
+                int before; synchronized (lock) { before = g.candidates.size(); }
+                addCandidates(g.id, fresh);
+                synchronized (lock) { added = g.candidates.size() - before; }
+            }
+            String note = "updated: " + alive.size() + " alive on trackers (" + revived + " rechecked), " + names.size() + " name(s) searched"
+                    + (failedSearches > 0 ? " (" + failedSearches + " failed)" : "") + ", " + added + " new candidate(s)";
+            synchronized (lock) { store.logChange(g.id, null, g.state.name(), g.state.name(), note, now); }
+        } catch (RuntimeException e) {
+            System.err.println("group update failed: " + e);
+            synchronized (lock) { store.logChange(g.id, null, g.state.name(), g.state.name(), "update failed: " + e.getMessage(), now); }
+        } finally {
+            g.updating = false;
+            events.accept("group", summary(g));
+        }
+    }
+
+    /** Scrapes the hashes on every tracker in parallel; returns the ones any tracker reports with seeders or leechers. */
+    private Set<String> scrapeAlive(List<String> hashes, List<String> trackerUrls) {
+        Set<String> alive = ConcurrentHashMap.newKeySet();
+        if (hashes.isEmpty()) return alive;
+        try (ExecutorService ex = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (String url : trackerUrls) ex.submit(() -> {
+                TrackerClient c = scrapeClients.apply(url);
+                if (c == null) return null;
+                try (c) {
+                    int batch = Math.max(1, c.maxScrapeBatch());
+                    for (int i = 0; i < hashes.size(); i += batch) {
+                        Map<String, TrackerClient.Swarm> r = c.scrape(hashes.subList(i, Math.min(hashes.size(), i + batch)));
+                        if (r == null) return null;
+                        r.forEach((h, s) -> { if (s.alive()) alive.add(lower(h)); });
+                    }
+                } catch (Exception e) { /* an unreachable tracker only means fewer answers */ }
+                return null;
+            });
+        }
+        return alive;
     }
 
     /** Expires live candidates whose watch window ended; a group left without live candidates has no working source. */
@@ -972,6 +1082,7 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         m.put("state", g.state.name());
         m.put("createdAt", g.createdAt);
         m.put("deleteData", g.deleteData);
+        m.put("updating", g.updating);
         m.put("counts", counts);
         m.put("best", best);
         return m;

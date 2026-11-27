@@ -6,6 +6,7 @@ createApp({
       tabs: [
         { id: 'search', label: 'Torrent search', icon: 'M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z' },
         { id: 'video', label: 'Video search', icon: 'M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z' },
+        { id: 'direct', label: 'Direct download', icon: 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z' },
         { id: 'downloads', label: 'Downloads', icon: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z' },
         { id: 'finished', label: 'Finished', icon: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z' },
         { id: 'settings', label: 'Settings', icon: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z' },
@@ -17,7 +18,7 @@ createApp({
       query: '',
       fileTypes: [], selectedTypes: [],
       minValue: '', minUnit: 'MB', maxValue: '', maxUnit: 'GB',
-      confirmingShutdown: false, shutdownText: '', stopped: false,
+      importData: null, importText: '', importing: false, confirmingShutdown: false, shutdownText: '', stopped: false,
       sortKey: 'seeders', sortDir: 'desc',
       loading: false, searched: false, error: null, searchError: null,
       results: [], indexers: [], warnings: [], total: 0,
@@ -29,7 +30,7 @@ createApp({
       finished: [], ren: null,
       groups: [], openGroup: null, cancelling: null, deleteData: false, live: false,
       trackers: [],
-      yt: null, ytInstalling: false, ytQuery: '', ytLoading: false, ytResults: [], ytSearched: false, ytError: null, ytDownloads: [], ytDir: '', ytMinMinutes: '', ytLink: '', ytAdding: false, fmtAsk: null, withVideos: false,
+      yt: null, ytInstalling: false, ytQuery: '', ytLoading: false, ytResults: [], ytSearched: false, ytError: null, ytDownloads: [], ytDir: '', ytMinMinutes: '', ytLink: '', ytLinkMode: 'auto', linkAsk: null, linkQueue: [], queueTotal: 0, queueActive: false, groupTorrents: false, queueRes: { groups: 0, files: 0, last: null }, ytFiles: [], ddOver: false, ytAdding: false, fmtAsk: null, withVideos: false,
       detail: null,
       settings: {}, form: {}, conn: null, saving: false, saved: false,
       settingGroups: [
@@ -74,6 +75,7 @@ createApp({
     };
   },
   computed: {
+    ytItems() { return this.ytItemsOf(); },
     ytActive() { return this.ytDownloads.filter(d => d.state !== 'DONE'); },
     ytDone() { return this.ytDownloads.filter(d => d.state === 'DONE'); },
     /** The item shown in the details dialog, looked up live so it follows updates. */
@@ -116,7 +118,8 @@ createApp({
     });
     window.addEventListener('keydown', e => {
       if (e.key !== 'Escape') return;
-      if (this.fmtAsk) this.fmtAsk = null;
+      if (this.linkAsk) this.linkAsk = null;
+      else if (this.fmtAsk) this.fmtAsk = null;
       else if (this.nameAsk) this.nameAsk = null;
       else if (this.detail) this.detail = null;
       else if (this.openGroup) this.closeDetail();
@@ -124,6 +127,9 @@ createApp({
     await this.checkAuth();
   },
   watch: {
+    // closing a dialog (done, cancelled or Escape) moves on to the next queued item
+    fmtAsk(v) { if (!v && !this.linkAsk && this.queueActive) this.nextLink(); },
+    linkAsk(v) { if (!v && !this.fmtAsk && this.queueActive) this.nextLink(); },
     ytMinMinutes(v) { try { localStorage.setItem('torrentizer.ytMinMinutes', JSON.stringify(v)); } catch (_) { /* storage unavailable */ } },
     sortKey() { this.saveSearch(); }, sortDir() { this.saveSearch(); },
     query() { this.saveSearch(); }, selectedTypes: { handler() { this.saveSearch(); }, deep: true },
@@ -135,7 +141,7 @@ createApp({
       if (t === 'groups') this.refresh();
       if (t === 'downloads') { this.loadDownloads(); this.loadYtDownloads(); }
       if (t === 'finished') { this.loadFinished(); this.loadYtDownloads(); }
-      if (t === 'video') this.loadYt();
+      if (t === 'video' || t === 'direct') this.loadYt();
       if (t === 'settings') { this.loadSettings(); if (this.sub === 'trackers') this.loadTrackers(); if (this.sub === 'cleanup') this.loadCleanup(); if (this.sub === 'ytdlp') this.loadYt(); }
     },
   },
@@ -231,12 +237,85 @@ createApp({
         const d = await this.api('/api/ytdlp/downloads', { url: a.url, title: a.title, format: f ? this.formatSelector(f) : null, name: a.name.trim() || null });
         if (a.result) a.result.queued = true;
         this.onYtDownload(d);
+        if (this.queueActive) this.queueRes.files++;
         this.fmtAsk = null;
       } catch (e) { a.error = 'Could not start download: ' + e.message; a.busy = false; }
     },
+    /** magnet / torrent / file ask for a name; video (yt-dlp) pages ask for a format, which also has a name field. */
+    linkKind(url) {
+      if (/^magnet:/i.test(url)) return 'magnet';
+      if (/^ftp:\/\//i.test(url)) return 'file';
+      if (!/^https?:\/\//i.test(url)) return null;
+      let path = '';
+      try { path = new URL(url).pathname.toLowerCase(); } catch (e) { return null; }
+      if (path.endsWith('.torrent')) return 'torrent';
+      if (this.ytLinkMode === 'file') return 'file';
+      if (this.ytLinkMode === 'video') return 'video';
+      return /\.[a-z0-9]{1,6}$/.test(path) && !/\.(html?|php\d?|aspx?|jsp)$/.test(path) ? 'file' : 'video';
+    },
+    pickFiles(ev) { this.addFiles(ev.target.files); ev.target.value = ''; },
+    onDrop(ev) { this.ddOver = false; this.addFiles(ev.dataTransfer ? ev.dataTransfer.files : []); },
+    addFiles(list) {
+      for (const f of list) {
+        if (!/\.torrent$/i.test(f.name)) { this.ytError = f.name + ' is not a .torrent file.'; continue; }
+        this.ytError = null;
+        if (!this.ytFiles.some(x => x.name === f.name && x.size === f.size)) this.ytFiles.push(f);
+      }
+    },
+    /** Everything pasted or dropped, as items {url|file, kind, label}. */
+    ytItemsOf() {
+      const items = this.ytLink.split(/\s*\n\s*/).map(l => l.trim()).filter(Boolean).map(url => ({ url, kind: this.linkKind(url), label: url }));
+      return items.concat(this.ytFiles.map(file => ({ file, kind: 'torrent', label: file.name })));
+    },
+    async fileB64(f) {
+      const buf = new Uint8Array(await f.arrayBuffer());
+      let s = '';
+      for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      return btoa(s);
+    },
+    /** Items are handled one at a time: each gets its own dialog (name for torrents and files, format and name for videos). */
     addYtLink() {
-      this.askFormat(this.ytLink.trim(), null, null);
-      this.ytLink = '';
+      const items = this.ytItemsOf();
+      if (!items.length) return;
+      const bad = items.find(i => !i.kind);
+      if (bad) { this.ytError = 'Unsupported link: ' + bad.label + ' (use http(s), ftp or magnet links).'; return; }
+      this.ytError = null;
+      this.linkQueue = items.slice(); this.queueTotal = items.length; this.queueActive = true;
+      this.queueRes = { groups: 0, files: 0, last: null, groupId: null };
+      this.ytLink = ''; this.ytFiles = [];
+      this.nextLink();
+    },
+    nextLink() {
+      if (!this.linkQueue.length) { this.finishQueue(); return; }
+      const it = this.linkQueue.shift();
+      const pos = this.queueTotal > 1 ? 'Item ' + (this.queueTotal - this.linkQueue.length) + ' of ' + this.queueTotal : null;
+      if (it.kind === 'video') { this.askFormat(it.url, null, null); this.fmtAsk.pos = pos; }
+      else this.linkAsk = { item: it, label: it.label, value: '', busy: false, error: null, pos, joins: this.groupTorrents && it.kind !== 'file' && !!this.queueRes.groupId };
+    },
+    finishQueue() {
+      this.queueActive = false;
+      const r = this.queueRes;
+      if (r.groups === 1 && !r.files && r.last) { this.tab = 'groups'; this.openGroup = r.last; }
+      else if (r.groups) this.tab = 'groups';
+      else if (r.files) this.tab = 'downloads';
+    },
+    /** Stops the rest of the queue and closes the open dialog. */
+    cancelQueue() { this.linkQueue = []; this.queueActive = false; this.linkAsk = null; this.fmtAsk = null; },
+    async confirmLink() {
+      const a = this.linkAsk, it = a.item;
+      a.busy = true; a.error = null;
+      try {
+        const name = a.value.trim() || null;
+        const gid = a.joins ? this.queueRes.groupId : null;
+        const r = await this.api('/api/direct', it.file ? { torrent: await this.fileB64(it.file), name, groupId: gid } : { url: it.url, name, groupId: gid });
+        if (r.kind === 'torrent') {
+          if (!gid) this.queueRes.groups++;
+          this.queueRes.last = r.group;
+          if (this.groupTorrents) this.queueRes.groupId = r.group.id;
+        }
+        else { this.queueRes.files++; this.onYtDownload(r.download); }
+        this.linkAsk = null;
+      } catch (e) { a.error = 'Could not start download: ' + e.message; a.busy = false; }
     },
     applyYtDownloads(r) { this.ytDownloads = r.downloads; this.ytDir = r.dir; },
     async loadYtDownloads() {
@@ -455,6 +534,10 @@ createApp({
       } catch (e) { this.error = 'Clear failed: ' + e.message; }
       finally { this.clearing = false; }
     },
+    async updateGroup() {
+      try { this.openGroup = await this.api('/api/groups/' + this.openGroup.id + '/update', {}); }
+      catch (e) { this.error = e.message; }
+    },
     async recheckGroup() {
       try { this.openGroup = await this.api('/api/groups/' + this.openGroup.id + '/recheck', {}); }
       catch (e) { this.error = e.message; }
@@ -518,6 +601,19 @@ createApp({
       } catch (e) {
         this.searchError = 'Search failed: ' + e.message;
       } finally { this.loading = false; }
+    },
+    pickImport() { this.$refs.importFile.value = ''; this.$refs.importFile.click(); },
+    async onImportFile(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      try { this.importData = JSON.parse(await f.text()); this.importText = ''; this.error = null; }
+      catch (e) { this.importData = null; this.error = 'Not a valid JSON file: ' + e.message; }
+    },
+    async runImport() {
+      this.importing = true;
+      try { await this.api('/api/db/import', { confirm: 'import', data: this.importData }); }
+      catch (e) { if (!(e instanceof TypeError)) { this.error = 'Import failed: ' + e.message; this.importing = false; return; } }
+      this.importing = false; this.importData = null; this.stopped = true; this.live = false;
     },
     async shutdown() {
       try { await this.api('/api/shutdown', {}); } catch (e) { if (!(e instanceof TypeError)) { this.error = 'Shutdown failed: ' + e.message; return; } }

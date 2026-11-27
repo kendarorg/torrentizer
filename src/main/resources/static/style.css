@@ -226,7 +226,7 @@ div.ok { background:var(--md-success-container); color:var(--md-on-success-conta
 .badge.NO_WORKING_SOURCE, .badge.FAILED, .badge.EXPIRED, .badge.DISABLED, .badge.REJECTED, .badge.DEAD, .badge.UNREACHABLE, .badge.BAD_HANDSHAKE, .badge.BAD_DATA {
   background:var(--md-error-container); color:var(--md-on-error-container);
 }
-.badge.BACKOFF, .badge.THROTTLED { background:var(--md-warning-container); color:var(--md-on-warning-container); }
+.badge.BACKOFF, .badge.THROTTLED, .badge.UPDATING { background:var(--md-warning-container); color:var(--md-on-warning-container); }
 .inline-form { display:inline-flex; gap:8px; align-items:center; flex-direction:row; }
 
 /* ---------- compact lists: title line + one line with summary and actions ---------- */
@@ -387,3 +387,9 @@ dl.kv dd { margin:0; word-break:break-word; min-width:0; }
 .subtabs button.active { color:var(--md-primary); border-bottom-color:var(--md-primary); }
 
 .toolbar input.linkbox { flex:1 1 320px; min-width:0; width:auto; }
+
+.dd textarea { width:100%; box-sizing:border-box; font-family:inherit; resize:vertical; }
+.dropzone { margin:.6rem 0; padding:.9rem; border:2px dashed var(--border, #8886); border-radius:8px; text-align:center; cursor:pointer; color:var(--muted, #888); }
+.dropzone.over, .dropzone:hover { border-color:var(--accent, #3b82f6); }
+.chips { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.6rem; }
+.chip { background:#8882; border-radius:999px; padding:.15rem .6rem; font-size:.85em; }

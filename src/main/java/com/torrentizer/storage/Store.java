@@ -26,6 +26,94 @@ public final class Store {
 
     public Db db() { return db; }
 
+    // ---- export / import of the whole database
+
+    /** Tables left out of export and import: the login must survive an import and its hashes should not leak. */
+    private static final Set<String> BACKUP_SKIP = Set.of("auth");
+    public static final int BACKUP_VERSION = 1;
+
+    private static List<String> backupTables(Connection c) throws SQLException {
+        List<String> out = new ArrayList<>();
+        try (var st = c.createStatement(); ResultSet rs = st.executeQuery(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")) {
+            while (rs.next()) if (!BACKUP_SKIP.contains(rs.getString(1))) out.add(rs.getString(1));
+        }
+        return out;
+    }
+
+    /** Every row of every table as JSON: {version, tables:{name:{columns:[..], rows:[[..]]}}}; blobs are {"$b64": "..."}. */
+    public ObjectNode exportAll() {
+        return db.read(c -> {
+            ObjectNode root = JSON.createObjectNode();
+            root.put("version", BACKUP_VERSION);
+            ObjectNode tables = root.putObject("tables");
+            for (String t : backupTables(c)) {
+                ObjectNode tn = tables.putObject(t);
+                var cols = tn.putArray("columns");
+                var rows = tn.putArray("rows");
+                try (var st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT * FROM \"" + t + "\"")) {
+                    int n = rs.getMetaData().getColumnCount();
+                    for (int i = 1; i <= n; i++) cols.add(rs.getMetaData().getColumnName(i));
+                    while (rs.next()) {
+                        var row = rows.addArray();
+                        for (int i = 1; i <= n; i++) {
+                            Object v = rs.getObject(i);
+                            if (v == null) row.addNull();
+                            else if (v instanceof byte[] b) row.addObject().put("$b64", Base64.getEncoder().encodeToString(b));
+                            else if (v instanceof Integer || v instanceof Long) row.add(((Number) v).longValue());
+                            else if (v instanceof Number d) row.add(d.doubleValue());
+                            else row.add(v.toString());
+                        }
+                    }
+                }
+            }
+            return root;
+        });
+    }
+
+    /** Replaces everything (except the login) with the exported data, atomically; throws IllegalArgumentException on a malformed file. */
+    public void importAll(JsonNode root) {
+        JsonNode tables = root.path("tables");
+        if (root.path("version").asInt(-1) != BACKUP_VERSION || !tables.isObject()) throw new IllegalArgumentException("not a torrentizer export");
+        db.write(c -> {
+            Set<String> known = new HashSet<>(backupTables(c));
+            for (var it = tables.fieldNames(); it.hasNext(); ) {
+                String t = it.next();
+                if (!known.contains(t)) throw new IllegalArgumentException("unknown table: " + t);
+            }
+            for (String t : known) try (var st = c.createStatement()) { st.executeUpdate("DELETE FROM \"" + t + "\""); }
+            try (var st = c.createStatement()) { st.executeUpdate("DELETE FROM sqlite_sequence WHERE name IN ('state_changes')"); } catch (SQLException ignored) { }
+            for (String t : known) {
+                JsonNode tn = tables.get(t);
+                if (tn == null) continue;
+                Set<String> real = new HashSet<>();
+                try (var st = c.createStatement(); ResultSet rs = st.executeQuery("PRAGMA table_info(\"" + t + "\")")) { while (rs.next()) real.add(rs.getString("name")); }
+                List<String> cols = new ArrayList<>();
+                for (JsonNode n : tn.path("columns")) {
+                    if (!real.contains(n.asText())) throw new IllegalArgumentException("unknown column " + t + "." + n.asText());
+                    cols.add(n.asText());
+                }
+                if (cols.isEmpty()) continue;
+                String sql = "INSERT INTO \"" + t + "\"(\"" + String.join("\",\"", cols) + "\") VALUES(" + "?,".repeat(cols.size() - 1) + "?)";
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    for (JsonNode row : tn.path("rows")) {
+                        if (row.size() != cols.size()) throw new IllegalArgumentException("bad row in " + t);
+                        for (int i = 0; i < cols.size(); i++) {
+                            JsonNode v = row.get(i);
+                            if (v.isNull()) ps.setObject(i + 1, null);
+                            else if (v.isObject() && v.has("$b64")) ps.setBytes(i + 1, Base64.getDecoder().decode(v.get("$b64").asText()));
+                            else if (v.isIntegralNumber()) ps.setLong(i + 1, v.asLong());
+                            else if (v.isNumber()) ps.setDouble(i + 1, v.asDouble());
+                            else ps.setString(i + 1, v.asText());
+                        }
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
+                }
+            }
+        }).join();
+    }
+
     // ---- groups and candidates
 
     public CompletableFuture<Void> insertGroup(Group g) {

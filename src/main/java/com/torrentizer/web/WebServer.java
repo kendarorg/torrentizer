@@ -175,6 +175,7 @@ public class WebServer implements AutoCloseable {
     }
 
     private void api(HttpExchange x, String method, String path) throws Exception {
+        if (path.equals("/api/direct") && method.equals("POST")) { directApi(x); return; }
         if (path.startsWith("/api/ytdlp")) { ytdlpApi(x, method, path); return; }
         if (path.startsWith("/api/downloads/")) { downloadsApi(x, method, path); return; }
         if (path.equals("/api/groups") || path.startsWith("/api/groups/")) { groupsApi(x, method, path); return; }
@@ -238,6 +239,25 @@ public class WebServer implements AutoCloseable {
             case "/api/shutdown" -> {
                 if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
                 json(x, 200, Map.of("status", "shutting down"));
+                Thread t = new Thread(() -> {
+                    try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+                    System.exit(0);
+                }, "shutdown");
+                t.start();
+            }
+            case "/api/db/export" -> {
+                byte[] data = JSON.writeValueAsBytes(groups.store().exportAll());
+                x.getResponseHeaders().set("Content-Type", "application/json");
+                x.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"torrentizer-export.json\"");
+                x.sendResponseHeaders(200, data.length);
+                x.getResponseBody().write(data);
+            }
+            case "/api/db/import" -> {
+                if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
+                JsonNode b = body(x);
+                if (!"import".equals(b.path("confirm").asText())) throw new IllegalArgumentException("type import to confirm");
+                groups.store().importAll(b.path("data"));
+                json(x, 200, Map.of("status", "imported, shutting down"));
                 Thread t = new Thread(() -> {
                     try { Thread.sleep(300); } catch (InterruptedException ignored) { }
                     System.exit(0);
@@ -357,6 +377,35 @@ public class WebServer implements AutoCloseable {
         }
     }
 
+    /**
+     * POST /api/direct {url, name}: a magnet link, .torrent URL or uploaded torrent (base64 "torrent") becomes a group with that one torrent, or a candidate of the group "groupId" when given; any other http(s) or ftp link
+     * is downloaded as a plain file. name (optional) replaces the file name without its extension.
+     */
+    private void directApi(HttpExchange x) throws Exception {
+        JsonNode b = body(x);
+        String url = b.path("url").asText("").trim();
+        String name = b.path("name").asText("").trim();
+        String upload = b.path("torrent").asText("");
+        if (url.isEmpty() && upload.isEmpty()) throw new IllegalArgumentException("a link or a torrent file is required");
+        if (!upload.isEmpty() || DirectLinks.isMagnet(url) || DirectLinks.isTorrentUrl(url)) {
+            SearchResult r;
+            if (!upload.isEmpty()) {
+                try { r = DirectLinks.fromTorrentFile(java.util.Base64.getDecoder().decode(upload)); }
+                catch (IllegalArgumentException e) { throw new IllegalArgumentException("not a valid torrent file"); }
+            } else r = DirectLinks.isMagnet(url) ? DirectLinks.fromMagnet(url) : DirectLinks.fromTorrentUrl(url);
+            String groupId = b.path("groupId").asText("");
+            var res = groupId.isEmpty() ? groups.create(name.isEmpty() ? null : name, "", List.of(), null, null, List.of(r), !name.isEmpty())
+                    : groups.addCandidates(groupId, List.of(r));
+            Map<String, Object> out = new java.util.LinkedHashMap<>(groups.detail(res.group().id));
+            out.put("skipped", res.skipped());
+            json(x, 201, Map.of("kind", "torrent", "group", out));
+        } else {
+            var dl = ytdlpDownloads;
+            if (dl == null) throw new IllegalStateException("downloads are not configured");
+            json(x, 201, Map.of("kind", "file", "download", dl.addDirect(url, name.isEmpty() ? null : name).view()));
+        }
+    }
+
     /** /api/groups, /api/groups/{id}, .../cancel, .../candidates, .../candidates/{hash}/drop|promote|unpromote */
     private void groupsApi(HttpExchange x, String method, String path) throws Exception {
         String[] p = path.substring("/api/groups".length()).split("/");
@@ -389,6 +438,11 @@ public class WebServer implements AutoCloseable {
         } else if (p.length == 3 && p[2].equals("recheck") && method.equals("POST")) {
             groups.recheck(id);
             json(x, 200, groups.detail(id));
+        } else if (p.length == 3 && p[2].equals("update") && method.equals("POST")) {
+            groups.update(id, req -> {
+                try { return search.search(req).results(); } catch (Exception e) { throw new RuntimeException(e); }
+            });
+            json(x, 202, groups.detail(id));
         } else if (p.length == 3 && p[2].equals("remove") && method.equals("POST")) {
             groups.remove(id);
             json(x, 200, groups.list());

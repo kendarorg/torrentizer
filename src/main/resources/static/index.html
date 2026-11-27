@@ -136,6 +136,35 @@
     <div v-if="withVideos && (ytLoading || ytSearched)" class="muted">{{ ytLoading ? 'Searching videos…' : ytResults.length + ' video results' }} — <button type="button" class="link" @click="tab='video'">see Video search tab</button></div>
   </main>
 
+  <main v-else-if="tab==='direct'">
+    <section class="card">
+      <h2>Direct download</h2>
+      <p class="muted">Paste a video page (any site yt-dlp supports), an http(s) or ftp file link, a magnet link or a .torrent link. Torrents become a group; files and videos appear in Downloads.</p>
+    </section>
+    <form class="card dd" @submit.prevent="addYtLink" @dragover.prevent="ddOver = true" @dragleave="ddOver = false" @drop.prevent="onDrop">
+      <label class="block">Links
+        <textarea v-model="ytLink" rows="3" spellcheck="false" placeholder="One link per line: video page, http(s) / ftp file, magnet or .torrent link"></textarea>
+      </label>
+      <div class="dropzone" :class="{over: ddOver}" @click="$refs.torrentFiles.click()">
+        <input type="file" ref="torrentFiles" accept=".torrent,application/x-bittorrent" multiple hidden @change="pickFiles">
+        Drop <strong>.torrent</strong> files here or click to choose
+      </div>
+      <div v-if="ytFiles.length" class="chips">
+        <span class="chip" v-for="(f, i) in ytFiles" :key="f.name + i">{{ f.name }} <button type="button" class="link" @click="ytFiles.splice(i, 1)" title="Remove">&times;</button></span>
+      </div>
+      <div class="toolbar">
+        <label class="inline">Plain http(s) links as
+          <select v-model="ytLinkMode"><option value="auto">Auto-detect</option><option value="video">Video page (yt-dlp)</option><option value="file">Plain file</option></select>
+        </label>
+        <label class="inline" title="Put all torrents of this batch into one group instead of one group each"><input type="checkbox" v-model="groupTorrents"> Group torrents</label>
+        <span class="spacer"></span>
+        <small class="muted">Magnets and torrents each get their own group unless grouped; files and videos start downloading.</small>
+        <button type="submit" class="primary" :disabled="!ytItems.length">{{ ytItems.length > 1 ? 'Download ' + ytItems.length + ' items' : 'Download…' }}</button>
+      </div>
+    </form>
+    <div v-if="ytError" class="error">{{ ytError }}</div>
+  </main>
+
   <main v-else-if="tab==='video'">
     <section class="card">
       <h2>yt-dlp</h2>
@@ -151,10 +180,6 @@
         <button type="button" @click="tab='settings'; sub='ytdlp'" title="Install or reinstall yt-dlp and ffmpeg in Settings">Manage in Settings</button>
       </div>
     </section>
-    <form class="card toolbar" @submit.prevent="addYtLink">
-      <input type="text" inputmode="url" v-model="ytLink" placeholder="Paste a video link to download directly" class="linkbox">
-      <button type="submit" class="primary" :disabled="!ytLink.trim()">Download…</button>
-    </form>
     <form class="card" @submit.prevent="searchYt">
       <label class="block">Search videos
         <input type="text" v-model="ytQuery" placeholder="search terms, or a video / playlist / channel URL">
@@ -210,7 +235,7 @@
           <div class="item-title"><input type="checkbox" :value="g.id" v-model="selGroups"> {{ g.name }} <small class="muted">{{ g.query }}</small></div>
           <div class="item-line">
             <span class="item-info">
-              <span class="badge" :class="g.state">{{ g.state.replace(/_/g, ' ') }}</span>
+              <span class="badge" :class="g.updating ? 'UPDATING' : g.state">{{ g.updating ? 'UPDATING' : g.state.replace(/_/g, ' ') }}</span>
               <span>{{ groupCounts(g) }}</span>
               <small class="muted">{{ fmtTime(g.createdAt) }}</small>
             </span>
@@ -228,7 +253,7 @@
       <div class="modal">
         <div class="modal-head">
           <strong class="modal-title">{{ openGroup.name }}</strong>
-          <span class="badge" :class="openGroup.state">{{ openGroup.state.replace(/_/g, ' ') }}</span>
+          <span class="badge" :class="openGroup.updating ? 'UPDATING' : openGroup.state">{{ openGroup.updating ? 'UPDATING' : openGroup.state.replace(/_/g, ' ') }}</span>
           <span class="spacer"></span>
           <button class="danger" @click="askDelete('group', [openGroup.id])">Delete group</button>
           <button @click="closeDetail" title="Close">&times;</button>
@@ -244,6 +269,7 @@
           <div class="toolbar">
             <h2 class="section" style="margin:0">Candidates</h2>
             <span class="spacer"></span>
+            <button :disabled="openGroup.updating || (openGroup.state !== 'ACTIVE' && openGroup.state !== 'NO_WORKING_SOURCE')" @click="updateGroup" title="In the background: scrape the known trackers for this group's hashes, then search the exact names of its downloaded items and add the new hashes found">{{ openGroup.updating ? 'Updating…' : 'Update group' }}</button>
             <button :disabled="openGroup.state !== 'ACTIVE' && openGroup.state !== 'NO_WORKING_SOURCE'" @click="recheckGroup" title="Watch every failed, expired, rejected or dropped candidate again, and restart the check of the ones still being watched">Recheck all</button>
           </div>
           <div class="list">
@@ -419,6 +445,21 @@
         <p v-if="recheckMsg" class="muted">{{ recheckMsg }}</p>
       </section>
       <section class="card">
+        <h2>Database</h2>
+        <p class="muted">Export every group, candidate, setting, tracker record, progress and finished download as one JSON file (the login is not included). Import replaces ALL current data with the file and then stops the application.</p>
+        <div class="row">
+          <a href="/api/db/export" download="torrentizer-export.json"><button type="button">Export data</button></a>
+          <button type="button" class="danger" :disabled="importing" @click="pickImport">Import data…</button>
+          <input type="file" ref="importFile" accept=".json,application/json" style="display:none" @change="onImportFile">
+        </div>
+        <form v-if="importData" @submit.prevent="runImport" class="row">
+          <span class="fail">This deletes all current data.</span>
+          <label>Type "import" to confirm <input type="text" v-model="importText" autofocus></label>
+          <button type="submit" class="danger" :disabled="importText.trim().toLowerCase() !== 'import' || importing">{{ importing ? 'Importing…' : 'Confirm import' }}</button>
+          <button type="button" @click="importData = null">Cancel</button>
+        </form>
+      </section>
+      <section class="card">
         <h2>Shutdown</h2>
         <template v-if="stopped"><span class="fail">Application stopped. You can close this page.</span></template>
         <template v-else-if="!confirmingShutdown"><button class="danger" @click="confirmingShutdown = true; shutdownText = ''">Shutdown</button></template>
@@ -524,6 +565,26 @@
 
   <main v-else><p class="muted">Not available.</p></main>
 
+  <div v-if="linkAsk" class="modal-backdrop" @click.self="linkAsk = null">
+    <div class="modal" style="max-width:30rem">
+      <div class="modal-head"><strong class="modal-title">Name the download<small v-if="linkAsk.pos" class="muted"> · {{ linkAsk.pos }}</small></strong><span class="spacer"></span><button @click="linkAsk = null" title="Skip this item">&times;</button></div>
+      <form class="modal-body" @submit.prevent="confirmLink">
+        <p class="muted" style="word-break:break-all">{{ linkAsk.label }}</p>
+        <label class="block" v-if="!linkAsk.joins">File name (without extension)
+          <input type="text" v-model="linkAsk.value" placeholder="leave empty to keep the original name" autofocus>
+          <small>Illegal characters are removed; the extension is kept.</small>
+        </label>
+        <p v-else class="muted">Added as another candidate to the batch's group.</p>
+        <div v-if="linkAsk.error" class="error">{{ linkAsk.error }}</div>
+        <div class="actions" style="margin-top:1rem">
+          <button type="submit" class="primary" :disabled="linkAsk.busy">{{ linkAsk.busy ? 'Starting…' : 'Download' }}</button>
+          <button type="button" @click="linkAsk = null">{{ linkAsk.pos ? 'Skip' : 'Cancel' }}</button>
+          <button v-if="linkAsk.pos" type="button" @click="cancelQueue">Cancel all</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div v-if="nameAsk" class="modal-backdrop" @click.self="nameAsk = null">
     <div class="modal" style="max-width:30rem">
       <div class="modal-head"><strong class="modal-title">Name the download</strong><span class="spacer"></span><button @click="nameAsk = null" title="Close">&times;</button></div>
@@ -542,7 +603,7 @@
 
   <div v-if="fmtAsk" class="modal-backdrop" @click.self="fmtAsk = null">
     <div class="modal" style="max-width:36rem">
-      <div class="modal-head"><strong class="modal-title">Choose a format</strong><span class="spacer"></span><button @click="fmtAsk = null" title="Close">&times;</button></div>
+      <div class="modal-head"><strong class="modal-title">Choose a format<small v-if="fmtAsk.pos" class="muted"> · {{ fmtAsk.pos }}</small></strong><span class="spacer"></span><button @click="fmtAsk = null" title="Close">&times;</button></div>
       <div class="modal-body">
         <div class="item-title">{{ fmtAsk.title || fmtAsk.url }}</div>
         <label class="block" style="margin:.5rem 0 1rem">File name (without extension)
@@ -556,7 +617,8 @@
         </div>
         <div class="actions" style="margin-top:1rem">
           <button class="primary" :disabled="fmtAsk.loading || fmtAsk.busy" @click="confirmFormat">{{ fmtAsk.busy ? 'Starting…' : 'Download' }}</button>
-          <button @click="fmtAsk = null">Cancel</button>
+          <button @click="fmtAsk = null">{{ fmtAsk.pos ? 'Skip' : 'Cancel' }}</button>
+          <button v-if="fmtAsk.pos" @click="cancelQueue">Cancel all</button>
         </div>
       </div>
     </div>

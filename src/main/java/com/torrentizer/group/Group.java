@@ -16,6 +16,8 @@ public final class Group {
     public volatile boolean deleteData;
     /** Rename the finished download's file to the group name when it completes. */
     public volatile boolean renameFile;
+    /** A background update (tracker scrape + exact-name search) is running. Not persisted. */
+    public volatile boolean updating;
     /** Guarded by the GroupManager lock. */
     public final Map<String, Candidate> candidates = new LinkedHashMap<>();
 
