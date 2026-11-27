@@ -73,6 +73,7 @@
           <input type="number" min="0" step="any" v-model="ytMinMinutes" placeholder="any">
         </label>
         <button type="submit" class="primary" :disabled="loading || !query.trim()">{{ loading ? 'Searching...' : 'Search' }}</button>
+        <button type="button" @click="clearSearch" :disabled="loading || (!query && !searched)">Clear search</button>
       </div>
     </form>
 
@@ -191,6 +192,7 @@
           <small>Remembered. Videos of unknown length are hidden when set.</small>
         </label>
         <button type="submit" class="primary" :disabled="ytLoading || !ytQuery.trim()">{{ ytLoading ? 'Searching...' : 'Search' }}</button>
+        <button type="button" @click="clearYtSearch" :disabled="ytLoading || (!ytQuery && !ytSearched)">Clear search</button>
       </div>
     </form>
     <div v-if="ytError" class="error">{{ ytError }}</div>
@@ -349,9 +351,9 @@
               <span v-if="d.state === 'RUNNING'">{{ fmtSpeed(d.speedBps) }}</span>
               <span v-if="d.etaSec != null && d.state === 'RUNNING'" class="muted">ETA {{ fmtEta(d.etaSec) }}</span>
               <span v-if="d.error" class="fail">{{ d.error }}</span>
-              <details v-if="d.log" style="flex:1 1 100%"><summary class="muted">yt-dlp output</summary><pre style="white-space:pre-wrap;font-size:.8em;max-height:16rem;overflow:auto">{{ d.log }}</pre></details>
+              <details v-if="d.log" style="flex:1 1 100%"><summary class="muted">Details</summary><pre style="white-space:pre-wrap;font-size:.8em;max-height:16rem;overflow:auto">{{ d.log }}</pre></details>
             </span>
-            <span class="actions"><button class="link danger" @click="askDelete('download', ['yt:'+d.id])">Delete</button></span>
+            <span class="actions"><button v-if="d.state === 'FAILED' || d.state === 'CANCELLED'" class="link" @click="retryYt(d.id)" title="Start again; a file download continues from what was already downloaded when the server allows it">Restart</button><button class="link danger" @click="askDelete('download', ['yt:'+d.id])">Delete</button></span>
           </div>
         </div>
         <div v-if="!downloads.length && !ytActive.length" class="muted">No downloads. Downloads start automatically when a group has a ready candidate.</div>

@@ -381,6 +381,8 @@ public class WebServer implements AutoCloseable {
                 String[] p = sub.split("/");
                 if (post && p.length == 4 && p[1].equals("downloads") && p[3].equals("rename")) {
                     json(x, 200, dl.rename(p[2], body(x).path("name").asText("")).view());
+                } else if (post && p.length == 4 && p[1].equals("downloads") && p[3].equals("retry")) {
+                    json(x, 200, dl.retry(p[2]).view());
                 } else if (post && p.length == 4 && p[1].equals("downloads") && p[3].equals("cancel")) {
                     dl.cancel(p[2]);
                     json(x, 200, Map.of("downloads", dl.list(), "dir", dl.outDir().toString()));

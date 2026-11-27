@@ -28,6 +28,7 @@ public class YtDlpDownloads implements AutoCloseable {
         /** True for a plain http(s)/ftp file fetched by this class instead of yt-dlp. */
         public volatile boolean direct;
         volatile boolean cancelRequested;
+        final java.util.concurrent.atomic.AtomicBoolean claim = new java.util.concurrent.atomic.AtomicBoolean();
 
         public Job(String url, String title) { this(url, title, null); }
 
@@ -88,7 +89,7 @@ public class YtDlpDownloads implements AutoCloseable {
 
     /**
      * Keeps the list in {@code p} from now on and restores what it holds: finished, failed and cancelled downloads stay as they were,
-     * ones that were queued or running when the server stopped start again from the beginning.
+     * ones that were queued or running when the server stopped start again (a plain file continues from its .part file).
      */
     public void restore(Persist p) {
         this.persist = p;
@@ -129,6 +130,16 @@ public class YtDlpDownloads implements AutoCloseable {
     }
 
     public Path tempDir() { return tempDir; }
+
+    /** Partial files of failed or cancelled plain-file downloads: Restart continues from them, so they are not leftovers. */
+    public java.util.Set<Path> resumableFiles() {
+        java.util.Set<Path> out = new java.util.HashSet<>();
+        for (Job j : jobs.values()) if (j.direct && j.state != State.DONE) {
+            out.add(partOf(j).toAbsolutePath().normalize());
+            out.add(tempDir.resolve(j.id + ".part.etag").toAbsolutePath().normalize());
+        }
+        return out;
+    }
 
     /** True while a download is queued or running. */
     public boolean hasActive() { return jobs.values().stream().anyMatch(j -> j.state == State.QUEUED || j.state == State.RUNNING); }
@@ -202,6 +213,21 @@ public class YtDlpDownloads implements AutoCloseable {
         if (j.state == State.QUEUED || j.state == State.RUNNING) { j.state = State.CANCELLED; j.speedBps = 0; j.etaSec = -1; persist(j); publish(j); }
     }
 
+    /** Starts a failed or cancelled download again. A plain file continues from the .part file it left; yt-dlp continues its own partial files. */
+    public Job retry(String id) {
+        Job j = jobs.get(id);
+        if (j == null) throw new NoSuchElementException("no such download");
+        if (j.state != State.FAILED && j.state != State.CANCELLED) throw new IllegalStateException("only a failed or cancelled download can be restarted");
+        if (j.claim.get()) throw new IllegalStateException("the download is still stopping; try again in a moment");
+        j.cancelRequested = false;
+        j.error = null; j.log = null; j.speedBps = 0; j.etaSec = -1;
+        j.state = State.QUEUED;
+        persist(j);
+        publish(j);
+        pool.execute(() -> run(j));
+        return j;
+    }
+
     /** Stops yt-dlp together with its children (ffmpeg, or the real process behind a launcher), which would otherwise keep the pipe open. */
     private static void kill(Process p) {
         if (p == null) return;
@@ -218,6 +244,7 @@ public class YtDlpDownloads implements AutoCloseable {
             cancel(id);
             jobs.remove(id);
             forget(id);
+            dropPart(j);
             if (deleteData && j.file != null) {
                 try { Files.deleteIfExists(Path.of(j.file)); } catch (IOException | RuntimeException e) { failed.put(id, "could not delete " + j.file + ": " + e.getMessage()); }
             }
@@ -229,7 +256,7 @@ public class YtDlpDownloads implements AutoCloseable {
     public int clearFinished() {
         int n = 0;
         for (Job j : List.copyOf(jobs.values())) {
-            if (j.state == State.DONE || j.state == State.FAILED || j.state == State.CANCELLED) { jobs.remove(j.id); forget(j.id); n++; }
+            if (j.state == State.DONE || j.state == State.FAILED || j.state == State.CANCELLED) { jobs.remove(j.id); forget(j.id); dropPart(j); n++; }
         }
         return n;
     }
@@ -237,6 +264,12 @@ public class YtDlpDownloads implements AutoCloseable {
     private void publish(Job j) { if (!jobs.containsKey(j.id)) return; events.accept("ytdlp", j.view()); }
 
     private void run(Job j) {
+        if (j.state != State.QUEUED && j.state != State.RUNNING) return; // cancelled while queued, or an older duplicate task
+        if (!j.claim.compareAndSet(false, true)) return;
+        try { run0(j); } finally { j.claim.set(false); }
+    }
+
+    private void run0(Job j) {
         if (j.cancelRequested) { j.state = State.CANCELLED; publish(j); return; }
         j.state = State.RUNNING;
         publish(j);
@@ -287,69 +320,161 @@ public class YtDlpDownloads implements AutoCloseable {
         if (c != null) try { c.close(); } catch (IOException ignored) { /* already closed */ }
     }
 
-    /** Downloads the link as a plain file into a temporary .part file, then moves it to the output folder. */
+    private static final int DIRECT_ATTEMPTS = 5;
+    private static final long[] BACKOFF_MS = {2_000, 5_000, 10_000, 20_000};
+    private static final long STALL_MS = 60_000;
+
+    private record Meta(String disposition, String path) {}
+
+    /** An error that retrying will not fix. */
+    private static final class Fatal extends IOException { Fatal(String m) { super(m); } }
+
+    private Path partOf(Job j) { return tempDir.resolve(j.id + ".part"); }
+
+    private void dropPart(Job j) {
+        if (!j.direct) return;
+        try { Files.deleteIfExists(partOf(j)); Files.deleteIfExists(tempDir.resolve(j.id + ".part.etag")); } catch (IOException ignored) { /* best effort */ }
+    }
+
+    /**
+     * Downloads the link as a plain file into a temporary .part file, then moves it to the output folder. A failed or stalled transfer
+     * is retried a few times, each time continuing from what the .part file holds; the file is kept when it finally fails, so Restart continues too.
+     */
     private void runDirect(Job j) throws IOException, InterruptedException {
-        Path part = tempDir.resolve(j.id + ".part");
-        boolean ok = false;
-        try {
-            java.io.InputStream in;
-            long total;
-            String disposition = null, finalPath;
-            if (j.url.regionMatches(true, 0, "ftp", 0, 3)) {
-                java.net.URLConnection c = java.net.URI.create(j.url).toURL().openConnection();
-                c.setConnectTimeout(30_000); c.setReadTimeout(60_000);
-                in = c.getInputStream();
-                total = c.getContentLengthLong();
-                finalPath = java.net.URI.create(j.url).getPath();
-            } else {
-                var client = java.net.http.HttpClient.newBuilder().followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
-                        .connectTimeout(java.time.Duration.ofSeconds(30)).build();
-                var resp = client.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(j.url)).header("User-Agent", "Mozilla/5.0").GET().build(),
-                        java.net.http.HttpResponse.BodyHandlers.ofInputStream());
-                if (resp.statusCode() / 100 != 2) { resp.body().close(); throw new IOException("HTTP " + resp.statusCode()); }
-                in = resp.body();
-                total = resp.headers().firstValueAsLong("Content-Length").orElse(-1);
-                disposition = resp.headers().firstValue("Content-Disposition").orElse(null);
-                finalPath = resp.uri().getPath();
+        Path part = partOf(j);
+        Meta meta = null;
+        IOException last = null;
+        for (int attempt = 1; attempt <= DIRECT_ATTEMPTS && !j.cancelRequested; attempt++) {
+            try { meta = fetchInto(j, part); last = null; break; }
+            catch (IOException e) {
+                if (j.cancelRequested) break;
+                last = e;
+                if (e instanceof Fatal || e instanceof Ftp.Fatal || attempt == DIRECT_ATTEMPTS) break;
+                j.speedBps = 0; j.etaSec = -1;
+                j.log = "Attempt " + attempt + " of " + DIRECT_ATTEMPTS + " failed (" + e.getMessage() + "); continuing from "
+                        + (Files.exists(part) ? Files.size(part) : 0) + " bytes";
+                publish(j);
+                long wait = BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)];
+                for (long w = 0; w < wait && !j.cancelRequested; w += 250) Thread.sleep(250);
             }
-            j.stream = in;
-            long done = 0, lastBytes = 0, lastAt = System.currentTimeMillis();
-            try (in; java.io.OutputStream out = Files.newOutputStream(part)) {
-                byte[] buf = new byte[64 * 1024];
-                int n;
-                while (!j.cancelRequested && (n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                    done += n;
-                    long now = System.currentTimeMillis();
-                    if (now - lastAt >= 500) {
-                        j.speedBps = (done - lastBytes) * 1000 / (now - lastAt);
-                        if (total > 0) { j.percent = 100.0 * done / total; j.etaSec = j.speedBps > 0 ? (total - done) / j.speedBps : -1; }
-                        lastBytes = done; lastAt = now;
-                        publish(j);
-                    }
-                }
-            } catch (IOException e) {
-                if (!j.cancelRequested) throw e;
-            }
-            if (j.cancelRequested) { j.state = State.CANCELLED; j.speedBps = 0; j.etaSec = -1; return; }
-            String fn = fileName(disposition, finalPath);
-            int dot = fn.lastIndexOf('.');
-            String ext = dot > 0 ? fn.substring(dot) : "";
-            String base = j.name != null ? j.name : dot > 0 ? fn.substring(0, dot) : fn;
-            Path to = outDir().resolve(base + ext);
-            for (int i = 2; Files.exists(to); i++) to = outDir().resolve(base + " (" + i + ")" + ext);
-            Files.move(part, to);
-            ok = true;
-            j.file = to.toString();
-            if (j.title.equals(j.url) || j.name == null) j.title = to.getFileName().toString();
-            j.state = State.DONE; j.percent = 100; j.speedBps = 0; j.etaSec = -1;
-        } catch (IOException e) {
-            if (j.cancelRequested) { j.state = State.CANCELLED; return; }
-            throw e;
-        } finally {
-            j.stream = null;
-            if (!ok) try { Files.deleteIfExists(part); } catch (IOException ignored) { /* best effort */ }
         }
+        if (j.cancelRequested) { j.state = State.CANCELLED; j.speedBps = 0; j.etaSec = -1; return; }
+        if (last != null) throw last;
+        String fn = fileName(meta.disposition(), meta.path());
+        int dot = fn.lastIndexOf('.');
+        String ext = dot > 0 ? fn.substring(dot) : "";
+        String base = j.name != null ? j.name : dot > 0 ? fn.substring(0, dot) : fn;
+        Path to = outDir().resolve(base + ext);
+        for (int i = 2; Files.exists(to); i++) to = outDir().resolve(base + " (" + i + ")" + ext);
+        Files.move(part, to);
+        Files.deleteIfExists(tempDir.resolve(j.id + ".part.etag"));
+        j.file = to.toString();
+        j.log = null; j.error = null;
+        if (j.title.equals(j.url) || j.name == null) j.title = to.getFileName().toString();
+        j.state = State.DONE; j.percent = 100; j.speedBps = 0; j.etaSec = -1;
+    }
+
+    /** One transfer attempt: appends to the .part file from where it stands, or starts over when the server can't resume. */
+    private Meta fetchInto(Job j, Path part) throws IOException {
+        long offset = Files.exists(part) ? Files.size(part) : 0;
+        java.io.InputStream in;
+        long total;
+        String disposition = null, finalPath;
+        Path etagFile = tempDir.resolve(j.id + ".part.etag");
+        if (j.url.regionMatches(true, 0, "ftp", 0, 3)) {
+            java.net.URI uri = java.net.URI.create(j.url);
+            finalPath = uri.getPath();
+            if (finalPath == null || finalPath.isEmpty()) throw new Fatal("the FTP link has no file path");
+            Ftp ftp = Ftp.open(uri);
+            try {
+                total = ftp.size(finalPath);
+                if (total >= 0 && offset == total && offset > 0) { ftp.close(); j.percent = 100; return new Meta(null, finalPath); }
+                if (total >= 0 && offset > total) offset = 0;
+                in = ftp.retrieve(finalPath, offset);
+                if (offset > 0 && !ftp.resumed) offset = 0;
+            } catch (IOException | RuntimeException e) { ftp.close(); throw e; }
+        } else {
+            var client = java.net.http.HttpClient.newBuilder().followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
+                    .connectTimeout(java.time.Duration.ofSeconds(30)).build();
+            var rb = java.net.http.HttpRequest.newBuilder(java.net.URI.create(j.url)).header("User-Agent", "Mozilla/5.0")
+                    .timeout(java.time.Duration.ofSeconds(60)).GET();
+            if (offset > 0) {
+                rb.header("Range", "bytes=" + offset + "-");
+                try { if (Files.exists(etagFile)) rb.header("If-Range", Files.readString(etagFile).trim()); } catch (IOException ignored) { /* no validator */ }
+            }
+            java.net.http.HttpResponse<java.io.InputStream> resp;
+            try { resp = client.send(rb.build(), java.net.http.HttpResponse.BodyHandlers.ofInputStream()); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted"); }
+            int sc = resp.statusCode();
+            var h = resp.headers();
+            finalPath = resp.uri().getPath();
+            disposition = h.firstValue("Content-Disposition").orElse(null);
+            if (sc == 416 && offset > 0) {
+                resp.body().close();
+                String cr = h.firstValue("Content-Range").orElse("");
+                if (cr.matches("(?i)bytes \\*/" + offset)) { j.percent = 100; return new Meta(disposition, finalPath); }
+                Files.deleteIfExists(part);
+                throw new IOException("the file changed on the server; starting again");
+            }
+            if (sc / 100 != 2) {
+                resp.body().close();
+                String m = "HTTP " + sc;
+                if (sc >= 400 && sc < 500 && sc != 408 && sc != 429) throw new Fatal(m);
+                throw new IOException(m);
+            }
+            if (sc == 206) {
+                String cr = h.firstValue("Content-Range").orElse("");
+                var m = java.util.regex.Pattern.compile("(?i)bytes (\\d+)-\\d+/(\\d+|\\*)").matcher(cr);
+                if (!m.find() || Long.parseLong(m.group(1)) != offset) { resp.body().close(); Files.deleteIfExists(part); throw new IOException("unexpected range in the reply; starting again"); }
+                total = m.group(2).equals("*") ? -1 : Long.parseLong(m.group(2));
+            } else {
+                offset = 0;
+                total = h.firstValueAsLong("Content-Length").orElse(-1);
+            }
+            String validator = h.firstValue("ETag").filter(e -> !e.startsWith("W/")).orElse(h.firstValue("Last-Modified").orElse(null));
+            if (validator != null) { try { Files.writeString(etagFile, validator); } catch (IOException ignored) { /* resume without validator */ } }
+            else Files.deleteIfExists(etagFile);
+            in = resp.body();
+        }
+        j.stream = in;
+        long[] lastRead = {System.currentTimeMillis()};
+        boolean[] finished = {false};
+        java.io.InputStream src = in;
+        Thread watchdog = Thread.startVirtualThread(() -> { // a stalled connection has no read timeout of its own
+            try {
+                while (!finished[0]) {
+                    Thread.sleep(2_000);
+                    if (System.currentTimeMillis() - lastRead[0] > STALL_MS) { closeQuietly(src); return; }
+                }
+            } catch (InterruptedException ignored) { /* done */ }
+        });
+        long done = offset, lastBytes = done, lastAt = System.currentTimeMillis();
+        try (in; java.io.OutputStream out = offset > 0
+                ? Files.newOutputStream(part, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE, java.nio.file.StandardOpenOption.APPEND)
+                : Files.newOutputStream(part, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while (!j.cancelRequested && (n = in.read(buf)) > 0) {
+                lastRead[0] = System.currentTimeMillis();
+                out.write(buf, 0, n);
+                done += n;
+                long now = lastRead[0];
+                if (now - lastAt >= 500) {
+                    j.speedBps = (done - lastBytes) * 1000 / (now - lastAt);
+                    if (total > 0) { j.percent = 100.0 * done / total; j.etaSec = j.speedBps > 0 ? (total - done) / j.speedBps : -1; }
+                    lastBytes = done; lastAt = now;
+                    publish(j);
+                }
+            }
+        } catch (IOException e) {
+            if (!j.cancelRequested) throw new IOException(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), e);
+        } finally {
+            finished[0] = true;
+            watchdog.interrupt();
+            j.stream = null;
+        }
+        if (!j.cancelRequested && total > 0 && done != total) throw new IOException("connection closed at " + done + " of " + total + " bytes");
+        return new Meta(disposition, finalPath);
     }
 
     /** The file name from Content-Disposition, else the last segment of the URL path, else "download"; illegal characters removed. */

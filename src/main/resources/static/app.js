@@ -326,6 +326,10 @@ createApp({
       if (i >= 0) this.ytDownloads[i] = d;
       else this.ytDownloads.unshift(d);
     },
+    async retryYt(id) {
+      this.ytError = null;
+      try { this.onYtDownload(await this.api('/api/ytdlp/downloads/' + id + '/retry', {})); } catch (e) { this.ytError = e.message; }
+    },
     async cancelYt(id) {
       try { this.applyYtDownloads(await this.api('/api/ytdlp/downloads/' + id + '/cancel', {})); } catch (e) { this.ytError = e.message; }
     },
@@ -619,6 +623,12 @@ createApp({
         this.searchError = 'Search failed: ' + e.message;
       } finally { this.loading = false; }
     },
+    clearSearch() {
+      this.query = ''; this.results = []; this.warnings = []; this.total = 0; this.selected = [];
+      this.filtered = { quoted: 0, fileType: 0, size: 0 }; this.searched = false; this.searchError = null;
+      this.saveSearch();
+    },
+    clearYtSearch() { this.ytQuery = ''; this.ytResults = []; this.ytSearched = false; this.ytError = null; },
     pickImport() { this.$refs.importFile.value = ''; this.$refs.importFile.click(); },
     async onImportFile(ev) {
       const f = ev.target.files[0];

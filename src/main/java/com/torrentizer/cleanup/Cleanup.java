@@ -67,7 +67,7 @@ public final class Cleanup {
                 } else out.add(e);
             }
         }
-        if (ytTemp != null && !ytBusy && Files.isDirectory(ytTemp)) out.addAll(list(ytTemp));
+        if (ytTemp != null && !ytBusy && Files.isDirectory(ytTemp)) { Set<Path> resumable = yt.resumableFiles(); for (Path e : list(ytTemp)) if (!resumable.contains(e.toAbsolutePath().normalize())) out.add(e); }
         return out;
     }
 
