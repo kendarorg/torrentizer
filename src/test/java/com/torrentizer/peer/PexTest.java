@@ -72,4 +72,16 @@ class PexTest {
         assertEquals(List.of(), out.pex());
         assertTrue(System.currentTimeMillis() - t < 1200, "no lingering for PEX when the peer does not offer it");
     }
+
+    @Test void flagsAreKeptPerPeerAndMissingMeansUnknown() throws Exception {
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("added", new byte[]{1, 2, 3, 4, 0x1a, (byte) 0xe1, 5, 6, 7, 8, 0, 0, 9, 9, 9, 9, 0x1a, (byte) 0xe2});
+        m.put("added.f", new byte[]{0x02, 0x10, 0x00});   // the middle entry (port 0) is skipped but still consumes a flag byte
+        List<Pex.Entry> e = Pex.parseEntries(Bencode.encode(m));
+        assertEquals(2, e.size());
+        assertTrue(e.get(0).mayHaveUtp());
+        assertFalse(e.get(1).mayHaveUtp());
+        m.remove("added.f");
+        assertTrue(Pex.parseEntries(Bencode.encode(m)).get(0).mayHaveUtp());
+    }
 }

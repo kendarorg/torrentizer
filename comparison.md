@@ -68,7 +68,7 @@ flowchart TB
 | "Find torrents without trusting indexers" | [bitmagnet](https://github.com/bitmagnet-io/bitmagnet), [magnetico](https://github.com/boramalper/magnetico) (archived) | They crawl the DHT to build an index. Torrentizer searches existing indexes, then probes the live swarm. |
 | "Stream without waiting" | [Stremio](https://www.stremio.com/) with Torrentio / Comet / MediaFusion, [TorrServer](https://github.com/YouROK/TorrServer), [WebTorrent](https://webtorrent.io/) | They optimise for playback, often through a debrid service. Torrentizer optimises for a finished, verified file. |
 | "Grab releases the moment they appear" | [autobrr](https://github.com/autobrr/autobrr), [FlexGet](https://flexget.com/) | Different goal: they react to announces and RSS. Torrentizer reacts to what is alive right now. |
-| "A BitTorrent client" | [qBittorrent](https://www.qbittorrent.org/), [Transmission](https://transmissionbt.com/), [aria2](https://aria2.github.io/) | Full-featured clients with uTP, inbound connections and large ecosystems. Torrentizer's engine is deliberately smaller and outbound-only. |
+| "A BitTorrent client" | [qBittorrent](https://www.qbittorrent.org/), [Transmission](https://transmissionbt.com/), [aria2](https://aria2.github.io/) | Full-featured clients with uTP, inbound connections and large ecosystems. Torrentizer's engine is deliberately smaller and outbound-only (TCP and uTP). |
 
 ## Feature matrix
 
@@ -171,7 +171,7 @@ These are stream finders. Torrentio scrapes many sources. [Comet](https://github
 
 Being honest about the trade-offs:
 
-- **Protocol coverage.** TCP only. No uTP, no holepunching, no BitTorrent v2. Mature clients cover all of these.
+- **Protocol coverage.** Outbound TCP and uTP, and hole punching as the dialing side only (a relay must introduce the peer). No inbound uTP and no BitTorrent v2. Mature clients cover all of these, and their uTP congestion control has had years of tuning on real networks, which this one has not.
 - **Library management.** No metadata, quality profiles, calendars or renaming beyond the group name. Sonarr, Radarr and bitmagnet are far ahead.
 - **Streaming.** Files are available when they finish. Stremio stacks, TorrServer and WebTorrent play immediately.
 - **Security.** A single account with no roles or API keys, and no TLS of its own. Run it on a trusted network or behind a reverse proxy with HTTPS.

@@ -1,6 +1,7 @@
 package com.torrentizer.download;
 
 import com.torrentizer.peer.Bitfield;
+import com.torrentizer.peer.HolePunch;
 import com.torrentizer.peer.Message;
 import com.torrentizer.peer.PeerConnection;
 import com.torrentizer.peer.Pex;
@@ -57,6 +58,7 @@ public final class Download implements AutoCloseable {
         final Set<PiecePicker.Block> outstanding = ConcurrentHashMap.newKeySet();
         volatile long lastProgressAt, lastSendAt;
         final AtomicLong windowBytes = new AtomicLong();
+        volatile int holepunchId;               // the peer's extension id for ut_holepunch (0 = unsupported)
 
         Peer(String key, PeerConnection conn, long now) {
             this.key = key;
@@ -87,6 +89,14 @@ public final class Download implements AutoCloseable {
     private final Map<String, Peer> peers = new ConcurrentHashMap<>();
     private final Map<String, Integer> strikes = new ConcurrentHashMap<>();
     private final Set<String> banned = ConcurrentHashMap.newKeySet();
+    /** Which connected peer told us about an address (ut_pex): the relay to ask for a hole punch when dialing it fails. */
+    private final Map<String, String> introducers = new LinkedHashMap<>() {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String> e) { return size() > 2000; }
+    };
+    /** Addresses a PEX sender explicitly flagged as having no uTP: a hole punch toward them cannot work. */
+    private final Set<String> noUtp = Collections.newSetFromMap(new LinkedHashMap<String, Boolean>() {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> e) { return size() > 2000; }
+    });
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final Random random;
     private final Object lock = new Object();
@@ -259,6 +269,7 @@ public final class Download implements AutoCloseable {
         } catch (IOException | RuntimeException e) {
             budget.record(e instanceof PeerConnection.HandshakeException);
             undial(k, true);
+            if (!(e instanceof PeerConnection.HandshakeException)) requestHolePunch(k.addr);
             return;
         }
         budget.record(true);
@@ -306,19 +317,84 @@ public final class Download implements AutoCloseable {
         }
     }
 
-    /** Tells the peer we understand ut_pex, so that it sends us the peers it knows (we never send any ourselves). */
+    /** Tells the peer we understand ut_pex (so that it sends us the peers it knows; we never send any ourselves) and, with uTP on, ut_holepunch. */
     private void sendExtendedHandshake(Peer p) throws IOException {
         if (!p.conn.supportsExtensions()) return;
-        p.conn.sendExtended(0, Bencode.encode(Map.of("m", Map.of(Pex.NAME, Pex.OUR_ID), "v", "Torrentizer")));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put(Pex.NAME, Pex.OUR_ID);
+        if (PeerConnection.utpEnabled()) m.put(HolePunch.NAME, HolePunch.OUR_ID);
+        p.conn.sendExtended(0, Bencode.encode(Map.of("m", m, "v", "Torrentizer")));
         p.lastSendAt = clock.getAsLong();
     }
 
-    private void onExtended(byte[] pl) {
-        if (pl.length < 2 || pl[0] != Pex.OUR_ID) return;
+    private void onExtended(Peer p, byte[] pl) {
+        if (pl.length < 2) return;
+        byte[] body = Arrays.copyOfRange(pl, 1, pl.length);
         try {
-            List<InetSocketAddress> found = Pex.parse(Arrays.copyOfRange(pl, 1, pl.length));
-            if (!found.isEmpty() && addPeers(found) > 0) listener.onPeers(hash, found);
-        } catch (IOException ignored) { /* garbage PEX is ignored */ }
+            if (pl[0] == 0) {
+                if (Bencode.decode(body) instanceof Map<?, ?> hm && hm.get("m") instanceof Map<?, ?> mm) {
+                    p.holepunchId = (int) Bencode.num(mm.get(HolePunch.NAME), 0);
+                }
+            } else if (pl[0] == Pex.OUR_ID) {
+                List<Pex.Entry> entries = Pex.parseEntries(body);
+                List<InetSocketAddress> found = new ArrayList<>();
+                synchronized (introducers) {
+                    for (Pex.Entry e : entries) {
+                        found.add(e.addr());
+                        introducers.put(key(e.addr()), p.key);
+                        if (e.mayHaveUtp()) noUtp.remove(key(e.addr())); else noUtp.add(key(e.addr()));
+                    }
+                }
+                if (!found.isEmpty() && addPeers(found) > 0) listener.onPeers(hash, found);
+            } else if (pl[0] == HolePunch.OUR_ID && PeerConnection.utpEnabled()) {
+                onHolePunch(p, HolePunch.parse(body));
+            }
+        } catch (IOException | RuntimeException ignored) { /* garbage extension messages are ignored */ }
+    }
+
+    // ---- hole punching (BEP 55)
+
+    /** A peer we cannot reach but whose introducer is connected over uTP and supports ut_holepunch: asks it for a rendezvous. */
+    private void requestHolePunch(InetSocketAddress target) {
+        if (!PeerConnection.utpEnabled() || state != State.RUNNING) return;
+        String via;
+        synchronized (introducers) { via = noUtp.contains(key(target)) ? null : introducers.get(key(target)); }
+        Peer relay = via == null ? null : peers.get(via);
+        if (relay == null || !relay.conn.isUtp() || relay.holepunchId <= 0) return;
+        try {
+            relay.conn.sendExtended(relay.holepunchId, HolePunch.encode(HolePunch.RENDEZVOUS, target, 0));
+            relay.lastSendAt = clock.getAsLong();
+        } catch (IOException e) {
+            relay.conn.close();
+        }
+    }
+
+    private void onHolePunch(Peer p, HolePunch.Msg m) throws IOException {
+        switch (m.type()) {
+            case HolePunch.CONNECT -> holePunchConnect(m.addr());
+            case HolePunch.RENDEZVOUS -> {
+                // we do not act as a relay
+                if (p.holepunchId > 0) p.conn.sendExtended(p.holepunchId, HolePunch.encode(HolePunch.ERROR, m.addr(), HolePunch.ERR_NO_SUPPORT));
+            }
+            default -> { /* error: the relay could not introduce us; the normal dial backoff continues */ }
+        }
+    }
+
+    /** The relay told us the other side is about to dial us: dial it too, over uTP, from the same UDP port. */
+    private void holePunchConnect(InetSocketAddress addr) {
+        String k = key(addr);
+        if (state != State.RUNNING || banned.contains(k) || peers.containsKey(k)) return;
+        DownloadSettings s = settings.get();
+        try {
+            workers.execute(() -> {
+                try {
+                    PeerConnection conn = PeerConnection.openUtp(addr, HexFormat.of().parseHex(hash), peerId, s.connectTimeoutMs(), s.idleTimeoutMs());
+                    session(conn, k);
+                } catch (IOException | RuntimeException e) {
+                    // the punch did not work; the peer stays in the normal dial rotation
+                }
+            });
+        } catch (RuntimeException ignored) { /* closed */ }
     }
 
     private void sendOurBits(Peer p) throws IOException {
@@ -352,7 +428,7 @@ public final class Download implements AutoCloseable {
             case Message.HAVE_NONE -> setBits(p, null, false);
             case Message.REQUEST -> serve(p, pl);
             case Message.PIECE -> onPiece(p, pl);
-            case Message.EXTENDED -> onExtended(pl);
+            case Message.EXTENDED -> onExtended(p, pl);
             case Message.REJECT -> {
                 PiecePicker.Block b = new PiecePicker.Block(Message.intAt(pl, 0), Message.intAt(pl, 4), Message.intAt(pl, 8));
                 if (p.outstanding.remove(b)) picker.release(p.key, b);

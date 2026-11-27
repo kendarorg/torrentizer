@@ -22,19 +22,36 @@ public final class Pex {
 
     private Pex() {}
 
+    /** PEX flag bit: the peer supports uTP. */
+    public static final int FLAG_UTP = 0x02;
+
+    /** A peer from a ut_pex message; flags is the "added.f" byte, or -1 when the sender gave none. */
+    public record Entry(InetSocketAddress addr, int flags) {
+        /** False only when the sender explicitly said the peer has no uTP. */
+        public boolean mayHaveUtp() { return flags < 0 || (flags & FLAG_UTP) != 0; }
+    }
+
     /** The compact IPv4 ("added") and IPv6 ("added6") peers of a ut_pex message body (the bencoded dictionary). Never throws on bad entries. */
     public static List<InetSocketAddress> parse(byte[] body) throws IOException {
         List<InetSocketAddress> out = new ArrayList<>();
-        if (!(Bencode.decode(body) instanceof Map<?, ?> m)) throw new IOException("bad ut_pex message");
-        compact(m.get("added"), 4, out);
-        compact(m.get("added6"), 16, out);
+        for (Entry e : parseEntries(body)) out.add(e.addr());
         return out;
     }
 
-    private static void compact(Object v, int ipLen, List<InetSocketAddress> out) {
+    /** Like {@link #parse} but keeping each peer's flags. */
+    public static List<Entry> parseEntries(byte[] body) throws IOException {
+        List<Entry> out = new ArrayList<>();
+        if (!(Bencode.decode(body) instanceof Map<?, ?> m)) throw new IOException("bad ut_pex message");
+        compact(m.get("added"), m.get("added.f"), 4, out);
+        compact(m.get("added6"), m.get("added6.f"), 16, out);
+        return out;
+    }
+
+    private static void compact(Object v, Object f, int ipLen, List<Entry> out) {
         if (!(v instanceof byte[] b)) return;
+        byte[] flags = f instanceof byte[] fb ? fb : null;
         int entry = ipLen + 2;
-        for (int off = 0; off + entry <= b.length && out.size() < MAX_PER_MESSAGE; off += entry) {
+        for (int off = 0, i = 0; off + entry <= b.length && out.size() < MAX_PER_MESSAGE; off += entry, i++) {
             int port = ((b[off + ipLen] & 0xff) << 8) | (b[off + ipLen + 1] & 0xff);
             if (port == 0) continue;
             byte[] ip = new byte[ipLen];
@@ -42,7 +59,7 @@ public final class Pex {
             try {
                 InetAddress a = InetAddress.getByAddress(ip);
                 if (a.isAnyLocalAddress() || a.isMulticastAddress()) continue;
-                out.add(new InetSocketAddress(a, port));
+                out.add(new Entry(new InetSocketAddress(a, port), flags != null && i < flags.length ? flags[i] & 0xff : -1));
             } catch (UnknownHostException ignored) { /* wrong length cannot happen here */ }
         }
     }

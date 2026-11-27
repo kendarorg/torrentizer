@@ -121,6 +121,13 @@ Trackers and the DHT keep peer lists for around half an hour, so polling every f
 | `dhtMinPeers` | `DHT_MIN_PEERS` | `10` | A hash is looked up when all its trackers are dead or it has fewer known peers than this |
 | `dhtLookupTimeoutSec` | | `30` | Time limit of one lookup |
 
+### uTP
+
+| Key | Environment | Default | Meaning |
+|---|---|---|---|
+| | `UTP_ENABLED` | `true` | Dial peers over uTP (BEP 29) as well as TCP, and use hole punching (BEP 55). Read once at start. |
+| | `UTP_PORT` | `0` | Local UDP port for uTP (0 = any). No port needs to be opened: traffic is outbound, and the answers come back through the same mapping. |
+
 ### Transfer
 
 Rates are in KiB/s, and `0` means unlimited.

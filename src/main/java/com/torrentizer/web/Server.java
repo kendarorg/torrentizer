@@ -75,6 +75,16 @@ public final class Server {
         if (stored != null) blacklist.restore(java.util.Arrays.asList(stored.split("\n")));
         blacklist.onChange(l -> store.saveSettings(java.util.Map.of("indexers.blacklist", String.join("\n", l))));
         service.setBlacklist(blacklist);
+        if (!"false".equalsIgnoreCase(System.getenv("UTP_ENABLED"))) {
+            try {
+                String up = System.getenv("UTP_PORT");
+                com.torrentizer.utp.UtpMux mux = new com.torrentizer.utp.UtpMux(up == null || up.isBlank() ? 0 : Integer.parseInt(up.trim()));
+                com.torrentizer.peer.PeerConnection.useUtp(mux);
+                System.err.println("uTP enabled on UDP port " + mux.port());
+            } catch (java.io.IOException | RuntimeException e) {
+                System.err.println("uTP disabled: " + e.getMessage());
+            }
+        }
         EventBus events = new EventBus();
         GroupManager groups = new GroupManager(store, events::publish, cfg.settingDefaults(), null, new MlDhtClient(cfg.dataDir().resolve("dht")), System::currentTimeMillis, new Random(), true);
         groups.load();

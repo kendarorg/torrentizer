@@ -24,7 +24,7 @@ Most related tools cover only one part: indexer proxies (Jackett, Prowlarr), lib
 - **Search** across [Jackett](https://github.com/Jackett/Jackett) indexers plus nine built-in sources, in parallel, with a per-source timeout. Results are merged by infohash. There are no tracker checks at search time, so searches return as soon as the sources answer.
 - **Filters** applied by Torrentizer itself, so they behave the same on every source: `"quoted phrases"`, file type groups, and a size range.
 - **Groups.** You select several results for the same content. The group keeps watching all of them and produces one finished download.
-- **Verification.** Batched tracker scrape and announce, DHT lookups and peer exchange find peers. Each peer is probed with an outbound BitTorrent handshake, metadata is fetched, and the bitfield is read. Only confirmed seeds count.
+- **Verification.** Peers are dialed over TCP and uTP, whichever answers first. Batched tracker scrape and announce, DHT lookups and peer exchange find peers. Each peer is probed with an outbound BitTorrent handshake, metadata is fetched, and the bitfield is read. Only confirmed seeds count.
 - **Content check.** The real file list is checked against sane sizes, your file type and size filters, executables in non-software torrents, and password-protected archive hints.
 - **Download engine.** Rarest-first picking, endgame mode, piece hash verification, peer banning, uploading to connected peers, rate limits, and resume after restart.
 - **Racing.** Each group keeps two downloads running. The faster one gets priority, the other is throttled. The first to finish wins and the loser is deleted. A stalled download is replaced by the next best source.
@@ -113,7 +113,7 @@ With Docker you can also run `docker exec <container> java -jar /app/torrentizer
 4. **Download.** You do nothing. As soon as candidates become *ready* the group starts up to two downloads. Progress, speed and priority are on the *Downloads* tab.
 5. **Finish.** When a download verifies, the other is cancelled and deleted, the group is completed and removed from the list, and the files are moved to the completed folder. The *Finished* tab keeps a record and lets you rename or delete entries.
 
-If every candidate expires with no peers, the group becomes **No working source**. Repeat the search later, or use *Recheck all*.
+If every candidate expires with no peers, the group becomes **No working source**. Repeat the search later, or use *Recheck all* (on the Groups list, *Recheck on selected* does it for several groups at once).
 
 ### Query handling
 
@@ -178,7 +178,7 @@ Paste one link per line and/or drop `.torrent` files. Magnet links and `.torrent
 
 ### Updating a group
 
-*Update group* on an active group runs in the background (the badge shows UPDATING): it scrapes the known trackers for the group's hashes, then searches the exact names of its downloaded items and adds new hashes found.
+*Update group* on an active group runs in the background (the badge shows UPDATING): it scrapes the known trackers for the group's hashes, then searches the exact names of its downloaded items and adds new hashes found. On the Groups list, *Update group on selected* and *Recheck on selected* do the same for every ticked group (groups that are not active are skipped); the requests are fired in the background and the list refreshes as the groups report back.
 
 ### Settings tab
 
@@ -229,7 +229,7 @@ Main dependencies: [mldht](https://github.com/the8472/mldht) (DHT), SQLite JDBC,
 
 ## Limitations
 
-- TCP peer connections only. There is no uTP, no holepunching and no BitTorrent v2 support yet.
+- Peer connections are outbound only: TCP, plus uTP (BEP 29) and hole punching (BEP 55). There is no inbound uTP and no BitTorrent v2 support yet. Hole punching needs a relay peer connected over uTP that supports `ut_holepunch`, and only works against peers that support uTP.
 - One account only, and no TLS. Put it behind a reverse proxy with HTTPS if it must be reachable beyond a trusted network, because the password and session cookie travel in clear text otherwise.
 - Outbound-only means peers that are behind NAT and need to connect to you cannot be reached.
 

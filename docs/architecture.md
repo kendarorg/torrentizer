@@ -31,7 +31,8 @@ The entry point is `com.torrentizer.web.Server`, which wires everything together
 | `poll` | `PollManager`, one `TrackerPoller` per tracker, schedules, tracker health and backoff |
 | `tracker` | HTTP and UDP tracker clients (scrape and announce) and bencode |
 | `dht` | `DhtPoller` and the mldht client |
-| `peer` | The wire protocol: handshake, extension handshake, metadata transfer (BEP 9), peer exchange (BEP 11), bitfields, `PeerProbe` |
+| `peer` | The wire protocol: handshake, extension handshake, metadata transfer (BEP 9), peer exchange (BEP 11), hole punching messages (BEP 55), bitfields, `PeerProbe` |
+| `utp` | uTP (BEP 29): `UtpMux` (one shared UDP socket, demultiplexing, timer) and `UtpConnection` (reliable stream, selective acks, LEDBAT congestion control) |
 | `probe` | `ProbeEngine`, the shared `ConnectionBudget`, retry backoff and the `ContentCheck` |
 | `download` | `DownloadEngine` and `Download`, `PiecePicker`, `PieceStorage`, `FileMap`, rate limiter, resume progress, `RaceManager` |
 | `storage` | `Db` (schema, writer thread, read pool) and `Store` |
@@ -69,9 +70,17 @@ Polling frequency adapts to each hash: `pollActiveSec` if it showed peers recent
 
 The **DHT** acts as one more tracker with its own rate limit (`dhtRatePerMin`). It is used for a hash when all its trackers are dead or unsupported, or when it has fewer than `dhtMinPeers` known peers. **Peer exchange** adds peers from connections that are already open.
 
+## Connections: TCP, uTP and hole punching
+
+`PeerConnection.open` is the one place peers are dialed (probes and downloads). TCP starts first. uTP joins after 300 ms, or at once when TCP fails, and the first connection that completes the BitTorrent handshake wins; the other is dropped. A host that answers TCP but does not speak BitTorrent fails at once, without trying uTP. Everything above the handshake is the same for both, because `PeerConnection` only sees a stream.
+
+- **uTP** (`utp` package): one UDP socket for all connections, with the connection id and remote address as the demultiplexing key. Packets carry at most 1200 bytes of payload (fits the IPv6 minimum MTU). Reliability uses sequence numbers, selective acks, fast retransmit on three SACKed packets or duplicate acks, and a retransmission timer. Congestion control is LEDBAT: slow start until the first sign of queueing delay, then a window aimed at 100 ms of delay over the base delay. It is tuned only against loopback with simulated loss.
+- **Hole punching** (BEP 55): a download remembers which connected peer told it about each address (peer exchange). When dialing an address fails on both transports, and that introducer is connected over uTP and advertised `ut_holepunch`, the download sends it a rendezvous request. Addresses the introducer flagged as having no uTP (PEX flag `0x02`) are skipped. When a relay answers with `connect`, the download dials that address over uTP from the same UDP port, so the NAT mapping matches. A rendezvous request sent to us is answered with a "not supported" error, because we never relay.
+- **Limits:** no inbound uTP, so a peer that dials us first cannot be accepted; only the dialing side of a punch exists. A relay connected over TCP cannot be used, because the address it sees for us would be our TCP port.
+
 ## Verification
 
-Every new peer of a hash is **probed** by `PeerProbe` with an outbound TCP connection:
+Every new peer of a hash is **probed** by `PeerProbe` with an outbound connection (see below):
 
 1. BitTorrent handshake for the infohash.
 2. Extension handshake.
@@ -150,6 +159,6 @@ When no external Jackett is configured, `JackettManager` downloads the portable 
 
 ## Design notes
 
-- **Outbound only.** There is no listening socket for peers. Discovery is by polling trackers and the DHT.
+- **Outbound only.** There is no listening socket for peers (the UDP socket of uTP only sends SYNs and receives the answers). Discovery is by polling trackers and the DHT.
 - **Scrape counts are advisory.** They decide what to probe first and never the final choice, because they include peers an outbound-only client can never reach.
 - **No trust in the sources.** Sizes, categories and seeders from indexers are re-checked against the real metadata.

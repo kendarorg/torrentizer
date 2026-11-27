@@ -62,6 +62,8 @@ services:
       CONNECTIONS_MAX: ${CONNECTIONS_MAX:-1000}
       PROBE_GLOBAL_CONNECTIONS: ${PROBE_GLOBAL_CONNECTIONS:-200}
       DHT_ENABLED: ${DHT_ENABLED:-true}
+      # uTP (BEP 29) and hole punching (BEP 55): outbound UDP from one local port (UTP_PORT, 0 = any)
+      UTP_ENABLED: ${UTP_ENABLED:-true}
       DHT_RATE_PER_MIN: ${DHT_RATE_PER_MIN:-6}
       DHT_MIN_PEERS: ${DHT_MIN_PEERS:-10}
     # VPN option: route torrentizer through a VPN container (service "vpn").

@@ -230,6 +230,8 @@
       <div class="toolbar" v-if="groups.length">
         <label class="inline"><input type="checkbox" :checked="selGroups.length === groups.length" @change="selGroups = $event.target.checked ? groups.map(g => g.id) : []"> all</label>
         <span class="muted">{{ selGroups.length }} selected</span>
+        <button :disabled="!selGroups.length" @click="bulkGroups('update')" title="In the background: scrape the known trackers, then search the exact names of downloaded items and add new hashes. Only for active groups (or without a working source) that are not already updating.">Update group on selected</button>
+        <button :disabled="!selGroups.length" @click="bulkGroups('recheck')" title="Watch every failed, expired, rejected or dropped candidate again, and restart the check of the ones still being watched. Only for active groups (or without a working source).">Recheck on selected</button>
         <button class="danger" :disabled="!selGroups.length" @click="askDelete('group', selGroups)">Delete selected</button>
       </div>
       <div class="list">
