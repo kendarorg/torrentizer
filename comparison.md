@@ -88,6 +88,7 @@ flowchart TB
 | Piece verification, rarest-first, endgame, resume | Yes | n/a | n/a | n/a | n/a | Yes | n/a | Partial | n/a |
 | Works with no inbound port at all, by design | **Yes** | n/a | n/a | n/a | n/a | Works, but not designed for it | n/a | Not a goal | n/a |
 | Downloads video from sites (yt-dlp) | **Yes** | No | No | No | No | No | No | No | No |
+| Accepts pasted magnet, .torrent and plain file links | Yes | No | No | Partial (torrents via client) | No | Yes (torrents) | Partial | Yes (torrents) | No |
 | Catalogue, metadata and library management | No | No | No | **Yes** | Yes (classifier) | No | Yes | No | No |
 | Streams while downloading | No | n/a | n/a | n/a | n/a | Partial (sequential) | **Yes** | **Yes** | n/a |
 | Web UI | Yes | Yes | Yes | Yes | Yes | Yes | Client app | Yes | Yes |
@@ -164,7 +165,7 @@ These are stream finders. Torrentio scrapes many sources. [Comet](https://github
 4. **It races and fails over.** Two downloads run at once, the faster has priority, the loser is deleted, and a stalled one is replaced by the next best source.
 5. **It is one self-contained program.** Search, probe, engine, UI and optional Jackett and yt-dlp management run in one Java process with SQLite. No client to configure, no \*arr stack, no database server.
 6. **It is built for outbound-only networks.** No open ports, no UPnP, no inbound dependency. Everything is discovered by polling.
-7. **It also downloads video from websites** (yt-dlp and ffmpeg) from the same UI.
+7. **It also downloads video from websites** (yt-dlp and ffmpeg) and plain http(s)/ftp files from the same UI, next to magnet and `.torrent` links.
 
 ## Where other tools are better
 

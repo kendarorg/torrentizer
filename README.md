@@ -29,6 +29,9 @@ Most related tools cover only one part: indexer proxies (Jackett, Prowlarr), lib
 - **Download engine.** Rarest-first picking, endgame mode, piece hash verification, peer banning, uploading to connected peers, rate limits, and resume after restart.
 - **Racing.** Each group keeps two downloads running. The faster one gets priority, the other is throttled. The first to finish wins and the loser is deleted. A stalled download is replaced by the next best source.
 - **Video downloads** with yt-dlp and ffmpeg (search, format choice, playlists), managed from the same UI.
+- **Direct download.** Paste magnet links, `.torrent` URLs, plain http(s)/ftp file links or video pages, or drop `.torrent` files. Torrents become groups (or one shared group), files and videos go to Downloads.
+- **Group update.** One click re-scrapes the group's trackers and searches the exact names of its downloaded items for new hashes, in the background.
+- **Data export and import** of all groups, settings and history as one JSON file.
 - **Web UI.** Vue 3 with no build step, live updates through server-sent events, and a REST API. Protected by a login.
 - **Zero-setup Jackett.** With no Jackett configured, a portable Jackett is downloaded and run locally. In Docker Compose it uses a dedicated Jackett container.
 
@@ -169,7 +172,17 @@ Candidates are ranked by confirmed seeds, then reachable peers, then metadata sp
 
 The *Video* tab uses yt-dlp: search YouTube, expand a URL (video, playlist or channel), pick a format, set a minimum length, and download. The tab only shows the yt-dlp and ffmpeg status, with a link to *Settings → yt-dlp*, where you install or reinstall the latest portable copy. The Docker image already ships both. Locally they are installed on demand into the data folder, and a reinstalled copy takes precedence. Set `YTDLP_PATH` to use a specific binary. Up to two video downloads run at a time, and their files go to the completed folder.
 
+### Direct tab
+
+Paste one link per line and/or drop `.torrent` files. Magnet links and `.torrent` URLs become torrent candidates, each in its own group unless *Group torrents* is checked. Plain http(s) and ftp links are downloaded as files, and video page links go to yt-dlp. *Plain http(s) links as* overrides the auto-detection. For each file or video you can set a file name (without extension). Files are fetched into a temporary `.part` file and moved to the completed folder when done.
+
+### Updating a group
+
+*Update group* on an active group runs in the background (the badge shows UPDATING): it scrapes the known trackers for the group's hashes, then searches the exact names of its downloaded items and adds new hashes found.
+
 ### Settings tab
+
+- **Database:** *Export data* downloads everything (groups, candidates, settings, tracker records, progress, finished downloads; not the login) as JSON. *Import data* replaces all current data and then stops the application; you must type `import` to confirm.
 
 - **Settings:** connection limits, polling intervals, watch windows, DHT and transfer rates, plus the live connection budget. Changes apply immediately, are saved, and **override** environment defaults from then on.
 - **Trackers:** health and backoff of every tracker and the DHT. You can re-enable, recheck all, or clear unused trackers.

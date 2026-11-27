@@ -96,6 +96,7 @@ A group is a set of candidate hashes for the same content.
 | POST | `/api/groups/{id}/candidates/{hash}/drop` | Drop one candidate |
 | POST | `/api/groups/{id}/candidates/{hash}/promote` | Mark a candidate as your pick: it ranks first and, if it is ready, takes a download slot and the priority at once (see [Promoting a candidate](../README.md#promoting-a-candidate)) |
 | POST | `/api/groups/{id}/candidates/{hash}/unpromote` | Take the pick off a candidate. It is ranked by the evidence again, and a running download of it is kept but loses its guaranteed priority. A no-op if it was not promoted. |
+| POST | `/api/groups/{id}/update` | Start a background update: scrape the known trackers, then search the exact names of downloaded items and add new hashes. Returns 202 and the detail; `updating` is true while it runs. |
 | POST | `/api/groups/delete` | Delete several groups. Body `{"ids": [...], "deleteData": false}`. Returns `{failed, groups}`. |
 
 Create body:
@@ -155,6 +156,19 @@ The change is validated, applied immediately, saved, and the full settings are r
 |---|---|---|
 | GET | `/api/cleanup` | Leftover partial data nothing uses: `{items: [{path, kind, sizeBytes}], videoBusy, totalBytes}`. `kind` is `torrent` or `video`. Video temp files are not listed while a video download is active. |
 | POST | `/api/cleanup/delete` | Body `{"paths": [...]}`. Only paths the scan reports can be deleted. Returns a fresh scan plus `failed`. |
+
+## Direct links
+
+| Method | Path | Meaning |
+|---|---|---|
+| POST | `/api/direct` | Body `{"url", "name", "torrent", "groupId"}`. A magnet link, `.torrent` URL or base64 `torrent` file becomes a new group (201, `{kind: "torrent", group}`), or a candidate of `groupId` when given. Any other http(s) or ftp link is downloaded as a plain file (`{kind: "file", download}`). `name` is optional and replaces the group or file name. |
+
+## Database
+
+| Method | Path | Meaning |
+|---|---|---|
+| GET | `/api/db/export` | All data as a JSON attachment (the login is not included) |
+| POST | `/api/db/import` | Body `{"confirm": "import", "data": {...}}`. Replaces all data, then the application exits. |
 
 ## Video (yt-dlp)
 
