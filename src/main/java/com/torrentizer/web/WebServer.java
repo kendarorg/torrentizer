@@ -442,6 +442,24 @@ public class WebServer implements AutoCloseable {
             JsonNode b = body(x);
             var failed = groups.delete(strings(b.path("ids")), b.path("deleteData").asBoolean(false));
             json(x, 200, Map.of("failed", failed, "groups", groups.list()));
+        } else if (p.length == 2 && (id.equals("update") || id.equals("recheck")) && method.equals("POST")) {
+            // bulk: each group on its own, so one that cannot take it (not active, already updating, gone) does not stop the others
+            boolean update = id.equals("update");
+            List<String> done = new ArrayList<>();
+            Map<String, String> failed = new java.util.LinkedHashMap<>();
+            for (String gid : strings(body(x).path("ids"))) {
+                try {
+                    if (update) {
+                        groups.update(gid, req -> {
+                            try { return search.search(req).results(); } catch (Exception e) { throw new RuntimeException(e); }
+                        });
+                    } else groups.recheck(gid);
+                    done.add(gid);
+                } catch (java.util.NoSuchElementException | IllegalStateException e) {
+                    failed.put(gid, e.getMessage() == null ? e.toString() : e.getMessage());
+                }
+            }
+            json(x, 200, Map.of("done", done, "failed", failed, "groups", groups.list()));
         } else if (p.length == 2) {
             if (!method.equals("GET")) { json(x, 405, Map.of("error", "method not allowed")); return; }
             json(x, 200, groups.detail(id));

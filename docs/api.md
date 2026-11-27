@@ -100,6 +100,8 @@ A group is a set of candidate hashes for the same content.
 | POST | `/api/groups/{id}/candidates/{hash}/promote` | Mark a candidate as your pick: it ranks first and, if it is ready, takes a download slot and the priority at once (see [Promoting a candidate](../README.md#promoting-a-candidate)) |
 | POST | `/api/groups/{id}/candidates/{hash}/unpromote` | Take the pick off a candidate. It is ranked by the evidence again, and a running download of it is kept but loses its guaranteed priority. A no-op if it was not promoted. |
 | POST | `/api/groups/{id}/update` | Start a background update: scrape the known trackers, then search the exact names of downloaded items and add new hashes. Returns 202 and the detail; `updating` is true while it runs. |
+| POST | `/api/groups/update` | Update several groups (as the per-group update above, in the background). Body `{"ids": [...]}`. Groups that cannot take it (not active, already updating, unknown) are skipped. Returns `{done, failed, groups}`, where `failed` maps an id to the reason. |
+| POST | `/api/groups/recheck` | Recheck several groups. Same body and result as the bulk update. |
 | POST | `/api/groups/delete` | Delete several groups. Body `{"ids": [...], "deleteData": false}`. Returns `{failed, groups}`. |
 
 Create body:

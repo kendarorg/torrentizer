@@ -178,7 +178,7 @@ Paste one link per line and/or drop `.torrent` files. Magnet links and `.torrent
 
 ### Updating a group
 
-*Update group* on an active group runs in the background (the badge shows UPDATING): it scrapes the known trackers for the group's hashes, then searches the exact names of its downloaded items and adds new hashes found. On the Groups list, *Update group on selected* and *Recheck on selected* do the same for every ticked group (groups that are not active are skipped); the requests are fired in the background and the list refreshes as the groups report back.
+*Update group* on an active group runs in the background (the badge shows UPDATING): it scrapes the known trackers for the group's hashes, then searches the exact names of its downloaded items and adds new hashes found. On the Groups list, *Update group on selected* and *Recheck on selected* do the same for every ticked group (groups that are not active are skipped); one request starts them all in the background and the list refreshes as the groups report back.
 
 ### Settings tab
 

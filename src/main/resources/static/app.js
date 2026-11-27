@@ -555,18 +555,14 @@ createApp({
       } catch (e) { this.error = 'Clear failed: ' + e.message; }
       finally { this.clearing = false; }
     },
-    /** Starts "update" or "recheck" on every selected group that can take it (active, or without a working source). Fire and forget: the UI stays usable and the list refreshes as the groups report back. */
+    /** Starts "update" or "recheck" on the selected groups with one request. The server skips groups that cannot take it (not active, already updating) and runs updates in the background, so the UI stays usable. */
     bulkGroups(action) {
       this.error = null;
-      const ok = g => (g.state === 'ACTIVE' || g.state === 'NO_WORKING_SOURCE') && !(action === 'update' && g.updating);
-      const ids = this.groups.filter(g => this.selGroups.includes(g.id) && ok(g)).map(g => g.id);
-      const skipped = this.selGroups.length - ids.length;
-      if (skipped) this.error = skipped + ' selected group(s) skipped: not active' + (action === 'update' ? ' or already updating' : '') + '.';
-      Promise.allSettled(ids.map(id => this.api('/api/groups/' + id + '/' + action, {}))).then(rs => {
-        const bad = rs.find(r => r.status === 'rejected');
-        if (bad) this.error = rs.filter(r => r.status === 'rejected').length + ' group(s) failed: ' + bad.reason.message;
-        this.loadGroups();
-      });
+      this.api('/api/groups/' + action, { ids: this.selGroups }).then(r => {
+        this.groups = r.groups;
+        const n = Object.keys(r.failed).length;
+        if (n) this.error = n + ' selected group(s) skipped: ' + Object.values(r.failed)[0];
+      }).catch(e => { this.error = e.message; });
     },
     async updateGroup() {
       try { this.openGroup = await this.api('/api/groups/' + this.openGroup.id + '/update', {}); }
