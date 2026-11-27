@@ -14,14 +14,14 @@ createApp({
       tab: 'search',
       auth: { checked: false, ok: false, enabled: true, configured: true }, authForm: { username: '', password: '', confirm: '' }, authBusy: false, authError: null,
       sub: 'settings', clean: { items: [], totalBytes: 0, videoBusy: false }, cleanSel: [], cleanBusy: false,
-      subtabs: [{ id: 'settings', label: 'Settings' }, { id: 'trackers', label: 'Trackers' }, { id: 'indexers', label: 'Indexers' }, { id: 'ytdlp', label: 'yt-dlp' }, { id: 'cleanup', label: 'Cleanup' }],
+      subtabs: [{ id: 'settings', label: 'Settings' }, { id: 'trackers', label: 'Trackers' }, { id: 'indexers', label: 'Indexers' }, { id: 'blacklist', label: 'Blacklist' }, { id: 'ytdlp', label: 'yt-dlp' }, { id: 'cleanup', label: 'Cleanup' }],
       query: '',
       fileTypes: [], selectedTypes: [],
       minValue: '', minUnit: 'MB', maxValue: '', maxUnit: 'GB',
       importData: null, importText: '', importing: false, confirmingShutdown: false, shutdownText: '', stopped: false,
       sortKey: 'seeders', sortDir: 'desc',
       loading: false, searched: false, error: null, searchError: null,
-      results: [], indexers: [], warnings: [], total: 0,
+      blacklist: [], blName: '', results: [], indexers: [], warnings: [], total: 0,
       reloading: false, reloadMsg: null,
       rechecking: false, recheckMsg: null,
       filtered: { quoted: 0, fileType: 0, size: 0 },
@@ -135,14 +135,14 @@ createApp({
     query() { this.saveSearch(); }, selectedTypes: { handler() { this.saveSearch(); }, deep: true },
     minValue() { this.saveSearch(); }, minUnit() { this.saveSearch(); },
     maxValue() { this.saveSearch(); }, maxUnit() { this.saveSearch(); },
-    sub(s) { this.error = null; if (s === 'trackers') this.loadTrackers(); if (s === 'cleanup') this.loadCleanup(); if (s === 'ytdlp') this.loadYt(); },
+    sub(s) { this.error = null; if (s === 'trackers') this.loadTrackers(); if (s === 'cleanup') this.loadCleanup(); if (s === 'ytdlp') this.loadYt(); if (s === 'blacklist' || s === 'indexers') this.loadBlacklist(); },
     tab(t) {
       this.error = null; this.saved = false; this.detail = null;
       if (t === 'groups') this.refresh();
       if (t === 'downloads') { this.loadDownloads(); this.loadYtDownloads(); }
       if (t === 'finished') { this.loadFinished(); this.loadYtDownloads(); }
       if (t === 'video' || t === 'direct') this.loadYt();
-      if (t === 'settings') { this.loadSettings(); if (this.sub === 'trackers') this.loadTrackers(); if (this.sub === 'cleanup') this.loadCleanup(); if (this.sub === 'ytdlp') this.loadYt(); }
+      if (t === 'settings') { this.loadSettings(); if (this.sub === 'trackers') this.loadTrackers(); if (this.sub === 'cleanup') this.loadCleanup(); if (this.sub === 'ytdlp') this.loadYt(); if (this.sub === 'blacklist' || this.sub === 'indexers') this.loadBlacklist(); }
     },
   },
   methods: {
@@ -413,6 +413,23 @@ createApp({
     async loadTrackers() {
       try { this.trackers = await this.api('/api/trackers'); } catch (e) { this.error = 'Could not load trackers: ' + e.message; }
     },
+    isBlacklisted(name) { const n = String(name).toLowerCase(); return this.blacklist.some(b => b.toLowerCase() === n); },
+    async loadBlacklist() {
+      try { this.blacklist = await this.api('/api/indexers/blacklist'); }
+      catch (e) { this.error = 'Could not load the blacklist: ' + e.message; }
+    },
+    async blacklistAdd(name) {
+      name = String(name || '').trim();
+      if (!name) return;
+      this.error = null;
+      try { this.blacklist = await this.api('/api/indexers/blacklist', { name }); this.blName = ''; }
+      catch (e) { this.error = 'Could not blacklist: ' + e.message; }
+    },
+    async blacklistRemove(name) {
+      this.error = null;
+      try { this.blacklist = await this.api('/api/indexers/blacklist', { name }, 'DELETE'); }
+      catch (e) { this.error = 'Could not remove: ' + e.message; }
+    },
     async reloadIndexers() {
       this.reloading = true; this.reloadMsg = null; this.error = null;
       try { this.reloadMsg = (await this.api('/api/indexers/reload', {})).message; }
@@ -565,9 +582,9 @@ createApp({
       finally { this.creating = false; }
     },
     fmtTime(ms) { return ms ? new Date(ms).toLocaleString() : ''; },
-    async api(url, body) {
+    async api(url, body, method) {
       const opts = body === undefined ? {} : {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       };
       const res = await fetch(url, opts);
       let data = null;

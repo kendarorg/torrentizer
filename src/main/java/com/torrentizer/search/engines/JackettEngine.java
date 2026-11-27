@@ -27,6 +27,10 @@ public class JackettEngine extends BaseEngine {
     /** Per-indexer limit: one slow indexer must not take the others down with it. */
     static final Duration INDEXER_TIMEOUT = Duration.ofSeconds(30);
 
+    private volatile com.torrentizer.search.IndexerBlacklist blacklist = new com.torrentizer.search.IndexerBlacklist();
+
+    public void setBlacklist(com.torrentizer.search.IndexerBlacklist b) { this.blacklist = b; }
+
     /** Indexer list of the last successful fetch; used when Jackett can't be asked. */
     private volatile List<JackettManager.Idx> lastKnown = List.of();
 
@@ -59,6 +63,7 @@ public class JackettEngine extends BaseEngine {
             warnings.add("Could not fetch the indexer list from Jackett (" + e.getMessage() + "); using the last known list of "
                     + idx.size() + " indexer(s)");
         }
+        idx = idx.stream().filter(x -> !blacklist.contains(x.name())).toList();
         String base = i.get().baseUrl() + "/api/v2.0/indexers/";
         String tail = "/results?apikey=" + enc(i.get().apiKey()) + "&Query=" + enc(q);
         com.torrentizer.search.SearchLog.note("[Jackett] querying " + idx.size() + " configured indexer(s) separately, "

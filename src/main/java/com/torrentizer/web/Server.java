@@ -70,12 +70,18 @@ public final class Server {
             }));
         }
         SearchService service = new SearchService(Engines.builtin((n, d) -> cfg.engineUrls().getOrDefault(n, d), n -> !cfg.disabledEngines().contains(n)), jackett, stats);
+        com.torrentizer.search.IndexerBlacklist blacklist = new com.torrentizer.search.IndexerBlacklist();
+        String stored = store.loadSettings().get("indexers.blacklist");
+        if (stored != null) blacklist.restore(java.util.Arrays.asList(stored.split("\n")));
+        blacklist.onChange(l -> store.saveSettings(java.util.Map.of("indexers.blacklist", String.join("\n", l))));
+        service.setBlacklist(blacklist);
         EventBus events = new EventBus();
         GroupManager groups = new GroupManager(store, events::publish, cfg.settingDefaults(), null, new MlDhtClient(cfg.dataDir().resolve("dht")), System::currentTimeMillis, new Random(), true);
         groups.load();
         groups.startSweeper();
         WebServer web = new WebServer(cfg.port(), service, stats, groups, events);
         web.setJackett(jackett);
+        web.setBlacklist(blacklist);
         AuthService auth = new AuthService(store, System::currentTimeMillis);
         web.setAuth(auth);
         int strays = com.torrentizer.ytdlp.YtDlpDownloads.killStrays();

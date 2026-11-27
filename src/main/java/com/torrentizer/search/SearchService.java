@@ -33,11 +33,17 @@ public class SearchService {
     private final List<SearchEngine> others;
     private final JackettEngine jackett; // nullable
     private final IndexerStats stats;
+    private volatile IndexerBlacklist blacklist = new IndexerBlacklist();
 
     public SearchService(List<SearchEngine> others, JackettEngine jackett, IndexerStats stats) {
         this.others = others;
         this.jackett = jackett;
         this.stats = stats;
+    }
+
+    public void setBlacklist(IndexerBlacklist b) {
+        this.blacklist = b;
+        if (jackett != null) jackett.setBlacklist(b);
     }
 
     /** Double-quoted phrases, trimmed and lower-cased; empty ones dropped. */
@@ -78,6 +84,7 @@ public class SearchService {
                 return null;
             }));
             for (SearchEngine e : others) {
+                if (blacklist.contains(e.getName())) continue;
                 Future<List<SearchResult>> f = ex.submit(() -> e.search(q, "any"));
                 fs.add(ex.submit(() -> {
                     long t = System.nanoTime();

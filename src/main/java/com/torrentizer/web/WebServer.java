@@ -47,6 +47,10 @@ public class WebServer implements AutoCloseable {
         this.auth = auth;
     }
 
+    private volatile com.torrentizer.search.IndexerBlacklist blacklist = new com.torrentizer.search.IndexerBlacklist();
+
+    public void setBlacklist(com.torrentizer.search.IndexerBlacklist b) { this.blacklist = b; }
+
     public void setJackett(JackettEngine jackett) {
         this.jackett = jackett;
     }
@@ -184,6 +188,14 @@ public class WebServer implements AutoCloseable {
             case "/api/filetypes" -> json(x, 200, FileTypes.ALL.stream()
                     .map(g -> Map.of("id", g.id(), "label", g.label(), "extensions", g.extensions())).toList());
             case "/api/indexers" -> json(x, 200, stats.rows());
+            case "/api/indexers/blacklist" -> {
+                if (method.equals("POST") || method.equals("DELETE")) {
+                    String name = body(x).path("name").asText("").trim();
+                    if (name.isEmpty()) { json(x, 400, Map.of("error", "name is required")); return; }
+                    if (method.equals("POST")) blacklist.add(name); else blacklist.remove(name);
+                } else if (!method.equals("GET")) { json(x, 405, Map.of("error", "use GET, POST or DELETE")); return; }
+                json(x, 200, blacklist.list());
+            }
             case "/api/indexers/reload" -> {
                 if (!method.equals("POST")) { json(x, 405, Map.of("error", "use POST")); return; }
                 if (jackett == null) throw new IllegalStateException("Jackett is not configured");
