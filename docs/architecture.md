@@ -33,12 +33,12 @@ The entry point is `com.torrentizer.web.Server`, which wires everything together
 | `probe` | `ProbeEngine`, the shared `ConnectionBudget`, retry backoff and the `ContentCheck` |
 | `download` | `DownloadEngine` and `Download`, `PiecePicker`, `PieceStorage`, `FileMap`, rate limiter, resume progress, `RaceManager` |
 | `storage` | `Db` (schema, writer thread, read pool) and `Store` |
-| `ytdlp` | yt-dlp and ffmpeg management and the video download queue |
+| `ytdlp` | yt-dlp and ffmpeg management and the video download queue, plus plain http(s)/ftp file downloads (`Ftp` is a small resumable FTP client; failed transfers are retried and continue from the `.part` file) |
 | `cleanup` | Finds and deletes unused partial data |
 
 ## The search pipeline
 
-1. **Fetch the indexer list.** Before every search the Jackett engine asks Jackett for its currently configured indexers. Added, removed and disabled indexers take effect on the next search, with no restart.
+1. **Fetch the indexer list.** Before every search the Jackett engine asks Jackett for its currently configured indexers. Added, removed and disabled indexers take effect on the next search, with no restart. Indexers on the blacklist (`IndexerBlacklist`, saved in the `settings` table under `indexers.blacklist`) are skipped, both Jackett indexers and built-in sources.
 2. **Query everything in parallel**, one virtual thread each, with every term and the quotes stripped. Each source has its own timeout (30 seconds per Jackett indexer), so a slow or failing source is simply missing from that search. Response times and failures are recorded in `IndexerStats` and saved.
 3. **Merge** results by infohash. The best seeder count wins and trackers, sources, magnet and torrent URL are combined. Results without a usable hash are dropped.
 4. **Filter**: quoted phrases, then file types, then size. Unknown sizes pass, because they are enforced later against the real size.

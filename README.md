@@ -174,7 +174,7 @@ The *Video* tab uses yt-dlp: search YouTube, expand a URL (video, playlist or ch
 
 ### Direct tab
 
-Paste one link per line and/or drop `.torrent` files. Magnet links and `.torrent` URLs become torrent candidates, each in its own group unless *Group torrents* is checked. Plain http(s) and ftp links are downloaded as files, and video page links go to yt-dlp. *Plain http(s) links as* overrides the auto-detection. For each file or video you can set a file name (without extension). Files are fetched into a temporary `.part` file and moved to the completed folder when done.
+Paste one link per line and/or drop `.torrent` files. Magnet links and `.torrent` URLs become torrent candidates, each in its own group unless *Group torrents* is checked. Plain http(s) and ftp links are downloaded as files, and video page links go to yt-dlp. *Plain http(s) links as* overrides the auto-detection. For each file or video you can set a file name (without extension). Files are fetched into a temporary `.part` file and moved to the completed folder when done. A failed or stalled transfer (no data for 60 seconds) is retried up to 5 times, each time continuing from the `.part` file (HTTP `Range` requests, FTP `REST`); if the server cannot resume, it starts over. A failed or cancelled download keeps its `.part` file, and *Restart* on the Downloads tab continues it.
 
 ### Updating a group
 
@@ -186,9 +186,10 @@ Paste one link per line and/or drop `.torrent` files. Magnet links and `.torrent
 
 - **Settings:** connection limits, polling intervals, watch windows, DHT and transfer rates, plus the live connection budget. Changes apply immediately, are saved, and **override** environment defaults from then on.
 - **Trackers:** health and backoff of every tracker and the DHT. You can re-enable, recheck all, or clear unused trackers.
-- **Indexers:** response time and failure statistics for each source, and a button to reload the Jackett indexer list.
+- **Indexers:** response time and failure statistics for each source, a button to reload the Jackett indexer list, and a *Blacklist* button on each row.
+- **Blacklist:** indexers that are never searched. Add one from the Indexers tab or by typing its name (not case sensitive); remove it here. The list is saved.
 - **yt-dlp:** status of yt-dlp and ffmpeg, and *Install / Reinstall latest*. Update it when video searches start failing.
-- **Cleanup:** finds leftover partial data (torrent folders and yt-dlp temp files) that nothing uses, and deletes the ones you select.
+- **Cleanup:** finds leftover partial data (torrent folders and yt-dlp temp files) that nothing uses (partial files of failed downloads that can still be restarted are not listed), and deletes the ones you select.
 - **Shutdown:** stops the application.
 
 ## Configuration

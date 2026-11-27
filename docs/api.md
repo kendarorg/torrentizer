@@ -78,6 +78,9 @@ Response:
 |---|---|---|
 | GET | `/api/filetypes` | File type groups: `[{id, label, extensions}]` |
 | GET | `/api/indexers` | Statistics for each source (requests, failures, average time, last error) |
+| GET | `/api/indexers/blacklist` | Blacklisted indexer names, sorted: `["name", ...]` |
+| POST | `/api/indexers/blacklist` | Body `{"name": "..."}`. Never search this indexer (case-insensitive). Returns the list. |
+| DELETE | `/api/indexers/blacklist` | Body `{"name": "..."}`. Search it again. Returns the list. |
 | POST | `/api/indexers/reload` | Re-read the Jackett indexer list. `{"message": "..."}` |
 
 ## Groups
@@ -161,7 +164,7 @@ The change is validated, applied immediately, saved, and the full settings are r
 
 | Method | Path | Meaning |
 |---|---|---|
-| POST | `/api/direct` | Body `{"url", "name", "torrent", "groupId"}`. A magnet link, `.torrent` URL or base64 `torrent` file becomes a new group (201, `{kind: "torrent", group}`), or a candidate of `groupId` when given. Any other http(s) or ftp link is downloaded as a plain file (`{kind: "file", download}`). `name` is optional and replaces the group or file name. |
+| POST | `/api/direct` | Body `{"url", "name", "torrent", "groupId"}`. A magnet link, `.torrent` URL or base64 `torrent` file becomes a new group (201, `{kind: "torrent", group}`), or a candidate of `groupId` when given. Any other http(s) or ftp link is downloaded as a plain file (`{kind: "file", download}`), retried and resumed automatically if the transfer fails. `name` is optional and replaces the group or file name. |
 
 ## Database
 
@@ -182,7 +185,8 @@ Returns 500 with an error if yt-dlp is not configured.
 | POST | `/api/ytdlp/formats` | Body `{"url": "..."}`. Available formats, best first. |
 | GET | `/api/ytdlp/downloads` | `{downloads, dir}` |
 | POST | `/api/ytdlp/downloads` | Body `{"url", "title", "format", "name"}` (all but `url` optional). `format` is a yt-dlp format selector, `name` replaces the file name. Returns 201 and the new download. |
-| POST | `/api/ytdlp/downloads/{id}/cancel` | Cancel a download |
+| POST | `/api/ytdlp/downloads/{id}/cancel` | Cancel a download. A plain file keeps its partial data |
+| POST | `/api/ytdlp/downloads/{id}/retry` | Restart a failed or cancelled download (404 for an unknown id, 409 when it is not failed or cancelled or is still stopping). A plain http(s)/ftp file continues from the data already downloaded when the server supports it. Returns the download. |
 | POST | `/api/ytdlp/downloads/{id}/rename` | Body `{"name": "..."}` |
 | POST | `/api/ytdlp/downloads/delete` | Body `{"ids": [...], "deleteData": false}` |
 | POST | `/api/ytdlp/downloads/clear` | Remove finished, failed and cancelled entries from the list (files stay) |
