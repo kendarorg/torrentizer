@@ -235,7 +235,7 @@ Main dependencies: [mldht](https://github.com/the8472/mldht) (DHT), SQLite JDBC,
 
 ## License
 
-Torrentizer is released under the [Apache License 2.0](LICENSE).
+Torrentizer is released under the [MIT License](LICENSE).
 
 ---
 
