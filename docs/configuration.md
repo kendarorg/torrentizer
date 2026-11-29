@@ -101,6 +101,7 @@ The adaptive limit shrinks when nearly every attempt fails (above 92% failures, 
 | `pollIdleSec` | `POLL_IDLE_SEC` | `600` | Interval for hashes with no peers |
 | `pollSilentSec` | `POLL_SILENT_SEC` | `900` | Interval for hashes silent for `silentAfterHours` |
 | `silentAfterHours` | | `2` | Time without a peer after which a hash is "silent" |
+| `autoCheckMinutes` | | `45` | Every this many minutes, groups with no working source (not working, or active with no ready candidate) are rechecked and updated. `0` turns it off |
 | `startSpreadSec` | | `30` | Random spread of start times, so polls never fire in bursts |
 | `watchMinHours` | `WATCH_MIN_HOURS` | `6` | Shortest watch window |
 | `watchMaxHours` | `WATCH_MAX_HOURS` | `12` | Longest watch window. Each hash gets a random value in between. |

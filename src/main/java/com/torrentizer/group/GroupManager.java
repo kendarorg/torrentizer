@@ -131,6 +131,56 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
         }, 30, 30, TimeUnit.SECONDS);
     }
 
+    private volatile ScheduledExecutorService autoChecker;
+
+    /**
+     * Every autoCheckMinutes (global setting, default 45, 0 = off) updates and rechecks the groups that are stalled: not working
+     * (no working source) or active with no ready candidate. The interval is re-read after every pass, so a changed setting applies.
+     */
+    public void startAutoCheck(Function<SearchService.Request, List<SearchResult>> searcher) {
+        ScheduledExecutorService ex = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "group-autocheck");
+            t.setDaemon(true);
+            return t;
+        });
+        autoChecker = ex;
+        scheduleAutoCheck(ex, searcher);
+    }
+
+    private void scheduleAutoCheck(ScheduledExecutorService ex, Function<SearchService.Request, List<SearchResult>> searcher) {
+        long min = settings.autoCheckMs() / 60_000;
+        long delay = min <= 0 ? 1 : min; // off: look again in a minute so enabling it takes effect
+        ex.schedule(() -> {
+            try { if (min > 0) autoCheck(searcher); } catch (RuntimeException e) { System.err.println("auto check failed: " + e); }
+            finally { scheduleAutoCheck(ex, searcher); }
+        }, delay, TimeUnit.MINUTES);
+    }
+
+    /** Updates and rechecks every stalled group once. Returns how many groups were handled. */
+    public int autoCheck(Function<SearchService.Request, List<SearchResult>> searcher) {
+        List<String> ids = new ArrayList<>();
+        synchronized (lock) {
+            for (Group g : groups.values()) {
+                if (g.updating) continue;
+                if (g.state == GroupState.NO_WORKING_SOURCE) { ids.add(g.id); continue; }
+                if (g.state != GroupState.ACTIVE) continue;
+                boolean working = false;
+                for (Candidate c : g.candidates.values()) if (c.state == CandidateState.READY) { working = true; break; }
+                if (!working) ids.add(g.id);
+            }
+        }
+        int n = 0;
+        for (String id : ids) {
+            try {
+                recheck(id);
+                update(id, searcher);
+                n++;
+            } catch (RuntimeException e) { System.err.println("auto check of group " + id + " skipped: " + e.getMessage()); }
+        }
+        if (n > 0) System.err.println("auto check: updated and rechecked " + n + " stalled group(s)");
+        return n;
+    }
+
     public Store store() { return store; }
 
     public PollManager polls() { return polls; }

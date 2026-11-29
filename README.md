@@ -2,6 +2,8 @@
 
 A self-hosted, all-Java tool that finds torrents **that actually have reachable seeders** and downloads them.
 
+<img src="docs/screenshots/02-search.png" alt="Torrent search" width="400">
+
 Peer counts in search results are often wrong: they are stale, copied between sites, or include peers that nobody can reach. Torrentizer searches many sources, then verifies each candidate itself by polling trackers and the DHT and connecting to the peers. It downloads from the best verified source with a built-in BitTorrent engine. No external torrent client is used.
 
 It is built for an **outbound-only network**: no open ports and no inbound connections. Everything is discovered by polling. It is controlled from a browser behind a username and password that you choose on first start. There is no TLS, so run it on a trusted network or behind a reverse proxy.
@@ -95,6 +97,8 @@ The first time you open the web UI it asks you to choose a username and password
 
 The password is stored only as a salted PBKDF2 hash in the database in the data folder.
 
+<img src="docs/screenshots/01-login.png" alt="Sign-in page" width="250">
+
 **Forgot the password?** Run the application once with `--reset-password`. It removes the stored login and exits. The next visit to the web UI asks for a new username and password, and all existing sessions stop working. It works while the application is running.
 
 ```sh
@@ -112,6 +116,12 @@ With Docker you can also run `docker exec <container> java -jar /app/torrentizer
 3. **Watch it.** The *Groups* tab lists groups. Open one to see every candidate: its state, confirmed seeds against reachable peers, the tracker's claimed counts, and its history. You can drop a candidate, promote (or unpromote) your favourite, or recheck everything.
 4. **Download.** You do nothing. As soon as candidates become *ready* the group starts up to two downloads. Progress, speed and priority are on the *Downloads* tab.
 5. **Finish.** When a download verifies, the other is cancelled and deleted, the group is completed and removed from the list, and the files are moved to the completed folder. The *Finished* tab keeps a record and lets you rename or delete entries.
+
+<img src="docs/screenshots/03-groups.png" alt="Groups tab" width="400">
+
+<img src="docs/screenshots/06-downloads.png" alt="Downloads tab" width="400">
+
+<img src="docs/screenshots/07-finished.png" alt="Finished tab" width="400">
 
 If every candidate expires with no peers, the group becomes **No working source**. Repeat the search later, or use *Recheck all* (on the Groups list, *Recheck on selected* does it for several groups at once).
 
@@ -172,9 +182,13 @@ Candidates are ranked by confirmed seeds, then reachable peers, then metadata sp
 
 The *Video* tab uses yt-dlp: search YouTube, expand a URL (video, playlist or channel), pick a format, set a minimum length, and download. The tab only shows the yt-dlp and ffmpeg status, with a link to *Settings → yt-dlp*, where you install or reinstall the latest portable copy. The Docker image already ships both. Locally they are installed on demand into the data folder, and a reinstalled copy takes precedence. Set `YTDLP_PATH` to use a specific binary. Up to two video downloads run at a time, and their files go to the completed folder.
 
+<img src="docs/screenshots/04-video.png" alt="Video search tab" width="400">
+
 ### Direct tab
 
 Paste one link per line and/or drop `.torrent` files. Magnet links and `.torrent` URLs become torrent candidates, each in its own group unless *Group torrents* is checked. Plain http(s) and ftp links are downloaded as files, and video page links go to yt-dlp. *Plain http(s) links as* overrides the auto-detection. For each file or video you can set a file name (without extension). Files are fetched into a temporary `.part` file and moved to the completed folder when done. A failed or stalled transfer (no data for 60 seconds) is retried up to 5 times, each time continuing from the `.part` file (HTTP `Range` requests, FTP `REST`); if the server cannot resume, it starts over. A failed or cancelled download keeps its `.part` file, and *Restart* on the Downloads tab continues it.
+
+<img src="docs/screenshots/05-direct.png" alt="Direct download tab" width="400">
 
 ### Updating a group
 
@@ -191,6 +205,14 @@ Paste one link per line and/or drop `.torrent` files. Magnet links and `.torrent
 - **yt-dlp:** status of yt-dlp and ffmpeg, and *Install / Reinstall latest*. Update it when video searches start failing.
 - **Cleanup:** finds leftover partial data (torrent folders and yt-dlp temp files) that nothing uses (partial files of failed downloads that can still be restarted are not listed), and deletes the ones you select.
 - **Shutdown:** stops the application.
+
+<img src="docs/screenshots/08-settings.png" alt="Settings" width="400">
+
+<img src="docs/screenshots/12-ytdlp.png" alt="yt-dlp" width="400">
+
+<img src="docs/screenshots/13-cleanup.png" alt="Cleanup" width="400">
+
+The full [Trackers](docs/screenshots/09-trackers.png) and [Indexers](docs/screenshots/10-indexers.png) pages are also available as screenshots.
 
 ## Configuration
 

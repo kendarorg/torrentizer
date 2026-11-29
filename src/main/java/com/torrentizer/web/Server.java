@@ -89,6 +89,9 @@ public final class Server {
         GroupManager groups = new GroupManager(store, events::publish, cfg.settingDefaults(), null, new MlDhtClient(cfg.dataDir().resolve("dht")), System::currentTimeMillis, new Random(), true);
         groups.load();
         groups.startSweeper();
+        groups.startAutoCheck(req -> {
+            try { return service.search(req).results(); } catch (Exception e) { throw new RuntimeException(e); }
+        });
         WebServer web = new WebServer(cfg.port(), service, stats, groups, events);
         web.setJackett(jackett);
         web.setBlacklist(blacklist);

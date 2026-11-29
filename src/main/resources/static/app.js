@@ -55,6 +55,7 @@ createApp({
           { key: 'backoffBaseSec', label: 'Tracker backoff base (s)', type: 'number' },
           { key: 'backoffMaxSec', label: 'Tracker backoff maximum (s)', type: 'number' },
           { key: 'requestTimeoutSec', label: 'Tracker request timeout (s)', type: 'number' },
+          { key: 'autoCheckMinutes', label: 'Update and recheck stalled groups every (minutes, 0 = off)', type: 'number' },
         ] },
         { title: 'Watch windows', fields: [
           { key: 'watchMinHours', label: 'Minimum (hours)', type: 'number' },
