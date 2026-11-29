@@ -144,16 +144,18 @@ public final class GroupManager implements PollListener, ProbeListener, AutoClos
             return t;
         });
         autoChecker = ex;
-        scheduleAutoCheck(ex, searcher);
+        scheduleAutoCheck(ex, searcher, 10, TimeUnit.SECONDS); // first check shortly after startup, on the background thread
     }
 
-    private void scheduleAutoCheck(ScheduledExecutorService ex, Function<SearchService.Request, List<SearchResult>> searcher) {
-        long min = settings.autoCheckMs() / 60_000;
-        long delay = min <= 0 ? 1 : min; // off: look again in a minute so enabling it takes effect
+    private void scheduleAutoCheck(ScheduledExecutorService ex, Function<SearchService.Request, List<SearchResult>> searcher, long delay, TimeUnit unit) {
         ex.schedule(() -> {
+            long min = settings.autoCheckMs() / 60_000;
             try { if (min > 0) autoCheck(searcher); } catch (RuntimeException e) { System.err.println("auto check failed: " + e); }
-            finally { scheduleAutoCheck(ex, searcher); }
-        }, delay, TimeUnit.MINUTES);
+            finally {
+                long next = settings.autoCheckMs() / 60_000;
+                scheduleAutoCheck(ex, searcher, next <= 0 ? 1 : next, TimeUnit.MINUTES); // off: look again in a minute
+            }
+        }, delay, unit);
     }
 
     /** Updates and rechecks every stalled group once. Returns how many groups were handled. */
